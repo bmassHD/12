@@ -1,15 +1,20 @@
 import {
+  addFundExpense,
+  adminMarkOrderPaid,
   checkAdminOrderPayment,
   createAdminCustomOrder,
   createUserPaymentOrder,
+  deleteAdminFund,
   deleteAdminOrder,
   deleteAdminWebhookLog,
   deleteUserOrder,
+  getAdminFundsState,
   getAdminSepayState,
   getPublicSepayConfig,
   getUserOrderStatus,
   getUserVipStatus,
   listUserOrders,
+  saveAdminFund,
   saveAdminSepayConfig,
   simulateSepayDemoPayment,
   testAdminWebhookEndpoint,
@@ -113,6 +118,23 @@ export default async function handler(req: any, res: any) {
     }
     if (action === 'admin-test-webhook' && req.method === 'POST') {
       return res.status(200).json(await testAdminWebhookEndpoint(req));
+    }
+    if (action === 'admin-order-mark-paid' && req.method === 'POST') {
+      return res.status(200).json(await adminMarkOrderPaid(req));
+    }
+    if (action === 'admin-funds') {
+      if (req.method === 'GET') {
+        return res.status(200).json(await getAdminFundsState(req));
+      }
+      if (req.method === 'POST') {
+        return res.status(200).json(await saveAdminFund(req));
+      }
+      if (req.method === 'DELETE') {
+        return res.status(200).json(await deleteAdminFund(req));
+      }
+    }
+    if (action === 'admin-funds/expense' && req.method === 'POST') {
+      return res.status(200).json(await addFundExpense(req));
     }
     return res.status(404).json({ ok: false, error: 'Endpoint SePay không tồn tại.' });
   } catch (err: any) {

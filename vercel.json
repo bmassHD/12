@@ -6,19 +6,7 @@
     "api/citizen-lookup.ts": {
       "includeFiles": "src/data/data.json"
     },
-    "api/ai/[action].ts": {
-      "includeFiles": "firebase-applet-config.json"
-    },
-    "api/auth/zalo/[action].ts": {
-      "includeFiles": "firebase-applet-config.json"
-    },
-    "api/auth/qr/[action].ts": {
-      "includeFiles": "firebase-applet-config.json"
-    },
-    "api/hooks/sepay-payment.ts": {
-      "includeFiles": "firebase-applet-config.json"
-    },
-    "api/sepay/[action].ts": {
+    "api/**/*.ts": {
       "includeFiles": "firebase-applet-config.json"
     }
   },
@@ -28,7 +16,7 @@
       "destination": "/api/hooks/sepay-payment"
     },
     {
-      "source": "/((?!api/|hooks/|assets/|.*\\..*).*)",
+      "source": "/((?!api/|hooks/).*)",
       "destination": "/index.html"
     }
   ],

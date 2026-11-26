@@ -84,12 +84,25 @@ const globalForSepay = globalThis as typeof globalThis & {
   __tytSepayStore?: SepayStore;
 };
 
+function getEffectiveFilePath(filePath: string): string {
+  if (process.env.VERCEL) {
+    return path.resolve('/tmp', path.basename(filePath));
+  }
+  return filePath;
+}
+
 function readJsonFile<T>(filePath: string): T | null {
   try {
-    if (!fs.existsSync(filePath)) return null;
-    const raw = fs.readFileSync(filePath, 'utf-8');
-    if (!raw.trim()) return null;
-    return JSON.parse(raw) as T;
+    const primary = getEffectiveFilePath(filePath);
+    if (fs.existsSync(primary)) {
+      const raw = fs.readFileSync(primary, 'utf-8');
+      if (raw.trim()) return JSON.parse(raw) as T;
+    }
+    if (primary !== filePath && fs.existsSync(filePath)) {
+      const raw = fs.readFileSync(filePath, 'utf-8');
+      if (raw.trim()) return JSON.parse(raw) as T;
+    }
+    return null;
   } catch {
     return null;
   }
@@ -97,7 +110,8 @@ function readJsonFile<T>(filePath: string): T | null {
 
 function writeJsonFile(filePath: string, data: unknown): void {
   try {
-    fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf-8');
+    const target = getEffectiveFilePath(filePath);
+    fs.writeFileSync(target, JSON.stringify(data, null, 2), 'utf-8');
   } catch {
     // Ignore write failures on read-only serverless file systems (memory cache remains active)
   }
