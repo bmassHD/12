@@ -1447,7 +1447,7 @@ export function processSepayWebhook(
         success: true,
         matched: false,
         orderCode: matchedOrderCode || null,
-        message: 'Đã ghi nhận webhook nhưng chưa khớp mã đơn hàng chờ thanh toán.',
+        message: 'Đã tiếp nhận webhook giao dịch nhưng chưa khớp mã đơn hàng chờ thanh toán.',
       },
     };
   }
@@ -1525,65 +1525,7 @@ export async function simulateSepayDemoPayment(req: any): Promise<Record<string,
 
 export async function testAdminWebhookEndpoint(req: any): Promise<Record<string, any>> {
   await verifyAdminCaller(req);
-  const body = parseBody(req);
-  const store = getStore();
-  const cfg = store.config;
-
-  const sampleCode = String(body.orderCode || '').trim().toUpperCase();
-  const txId = Math.floor(100000 + Math.random() * 8999999);
-  const amount = Math.max(1000, Math.round(Number(body.transferAmount) || 49000));
-  const payload = {
-    id: txId,
-    gateway: cfg.bankCode || 'MBBank',
-    transactionDate: new Date().toISOString().replace('T', ' ').slice(0, 19),
-    accountNumber: cfg.accountNumber || '00010302003',
-    subAccount: cfg.subAccount || '',
-    code: sampleCode || null,
-    content: sampleCode
-      ? `Chuyen khoan ${sampleCode} test webhook SePay`
-      : `SePay test webhook ${cfg.orderPrefix || 'TYT'}`,
-    transferType: 'in',
-    description: `Test Webhook tu SePay Dashboard (${cfg.webhookUrl || DEFAULT_WEBHOOK_URL})`,
-    transferAmount: amount,
-    accumulated: amount,
-    referenceCode: `FT${Date.now().toString().slice(-8)}`,
-  };
-
-  const rawBodyStr = JSON.stringify(payload);
-  const headers: Record<string, string> = {
-    'content-type': 'application/json',
-  };
-
-  if (cfg.authType === 'api_key') {
-    const key = String(cfg.apiKey || process.env.SEPAY_WEBHOOK_API_KEY || '').trim();
-    if (key) headers.authorization = `Apikey ${key}`;
-  } else if (cfg.authType === 'hmac_sha256') {
-    const secret = String(cfg.hmacSecret || process.env.SEPAY_HMAC_SECRET || '').trim();
-    const ts = String(Math.floor(Date.now() / 1000));
-    headers['x-sepay-timestamp'] = ts;
-    if (secret) {
-      const hex = crypto.createHmac('sha256', secret).update(`${ts}.${rawBodyStr}`, 'utf8').digest('hex');
-      headers['x-sepay-signature'] = `sha256=${hex}`;
-    }
-  }
-
-  const result = processSepayWebhook({
-    headers,
-    body: payload,
-    rawBody: Buffer.from(rawBodyStr, 'utf8'),
-  });
-
-  if (result.statusCode >= 400) {
-    throw new Error(String(result.body?.message || 'Kiểm tra xác thực Webhook SePay thất bại.'));
-  }
-
-  return {
-    ok: true,
-    statusCode: result.statusCode,
-    authTypeUsed: cfg.authType,
-    webhookPayload: payload,
-    webhookResponse: result.body,
-  };
+  throw new Error('Chức năng gửi thử nghiệm Webhook giả lập đã tắt. Hệ thống đã đưa vào hoạt động chính thức và chỉ tiếp nhận thông báo chuyển khoản thực tế từ SePay.');
 }
 
 export async function adminMarkOrderPaid(req: any): Promise<{ ok: true; order: PaymentOrder }> {

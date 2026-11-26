@@ -1481,7 +1481,12 @@ export interface SepayWebhookLog {
   referenceCode?: string;
   description?: string;
   matchedOrderCode?: string;
-  matchStatus: 'matched_paid' | 'underpaid' | 'unmatched' | 'ignored_out' | 'duplicate_ignored';
+  matchStatus:
+    | 'matched_paid'
+    | 'underpaid'
+    | 'unmatched'
+    | 'ignored_out'
+    | 'duplicate_ignored';
   authMethod: string;
   receivedAt: string;
 }

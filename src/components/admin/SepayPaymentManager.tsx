@@ -46,7 +46,6 @@ import {
   fetchAdminFunds,
   fetchAdminSepayState,
   formatVnd,
-  runAdminSepayWebhookTest,
   saveAdminFund,
   saveAdminSepayConfig,
 } from '../../services/sepayService';
@@ -115,10 +114,8 @@ export const SepayPaymentManager: React.FC<SepayPaymentManagerProps> = ({ users 
   const [customNote, setCustomNote] = useState('');
   const [customFundId, setCustomFundId] = useState('');
 
-  // Preview QR, direct order check & delete confirmation state
   const [previewQrOrder, setPreviewQrOrder] = useState<PaymentOrder | null>(null);
   const [checkingOrderCode, setCheckingOrderCode] = useState<string | null>(null);
-  const [testingWebhook, setTestingWebhook] = useState(false);
   const [deletingOrderCode, setDeletingOrderCode] = useState<string | null>(null);
   const [deletingWebhookId, setDeletingWebhookId] = useState<string | null>(null);
   const [clearingWebhooks, setClearingWebhooks] = useState(false);
@@ -493,22 +490,6 @@ export const SepayPaymentManager: React.FC<SepayPaymentManagerProps> = ({ users 
     }
   };
 
-  const handleRunWebhookTest = async () => {
-    setTestingWebhook(true);
-    try {
-      const res = await runAdminSepayWebhookTest();
-      showToast(
-        'success',
-        `Test Webhook thành công (HTTP ${res.statusCode})`,
-        `Phương thức xác thực: ${res.authTypeUsed} · Đã ghi nhận vào Nhật ký Webhook.`
-      );
-      await loadState(true);
-    } catch (err: any) {
-      showToast('error', 'Test Webhook thất bại', err?.message || 'Kiểm tra lại API Key / HMAC Secret đã lưu.');
-    } finally {
-      setTestingWebhook(false);
-    }
-  };
 
   const handleConfirmDelete = async () => {
     if (!confirmDeleteTarget) return;
@@ -645,20 +626,11 @@ export const SepayPaymentManager: React.FC<SepayPaymentManagerProps> = ({ users 
                   <button
                     type="button"
                     onClick={handleCopyWebhook}
-                    className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold inline-flex items-center gap-1 cursor-pointer"
+                    className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                    title="Sao chép URL Webhook"
                   >
                     {copiedWebhook ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                    <span>Copy</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={testingWebhook}
-                    onClick={() => void handleRunWebhookTest()}
-                    className="px-3 py-2 rounded-xl bg-violet-600 hover:bg-violet-700 text-white font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60 shrink-0"
-                    title="Kiểm tra xác thực (API Key / HMAC) và phản hồi HTTP 200 của endpoint"
-                  >
-                    <Play className="w-3.5 h-3.5" />
-                    <span>{testingWebhook ? 'Đang gửi...' : 'Gửi thử'}</span>
+                    <span>Sao chép</span>
                   </button>
                 </div>
                 <p className="text-[11px] text-slate-500 mt-1">
@@ -666,7 +638,7 @@ export const SepayPaymentManager: React.FC<SepayPaymentManagerProps> = ({ users 
                 </p>
                 {isAiStudioDevHost && (
                   <div className="mt-2 p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-[11px] text-amber-800 dark:text-amber-300 leading-relaxed">
-                    <strong>Lưu ý môi trường Preview:</strong> Tên miền <span className="font-mono">{window.location.hostname}</span> có lớp bảo vệ cookie nội bộ (trả về <span className="font-mono">302 /__cookie_check.html</span> với máy chủ bên ngoài), nên khi nhấn &ldquo;Gửi thử&rdquo; từ <span className="font-mono">my.sepay.vn</span> tới link preview có thể không xuyên qua proxy. Để nhận webhook thật từ SePay, hãy dùng URL production công khai <span className="font-mono font-bold">https://tyt.slhd.id.vn/hooks/sepay-payment</span> (hoặc bấm nút <strong>Gửi thử</strong> ngay bên cạnh để kiểm tra xác thực nội bộ).
+                    <strong>Lưu ý triển khai chính thức:</strong> URL Webhook chính thức của hệ thống là <span className="font-mono font-bold">https://tyt.slhd.id.vn/hooks/sepay-payment</span>. Khi người dùng hoặc đơn vị chuyển khoản thành công, SePay sẽ gửi thông báo trực tiếp đến server để hệ thống kích hoạt tự động.
                     {webhookUrl !== 'https://tyt.slhd.id.vn/hooks/sepay-payment' && (
                       <button
                         type="button"
@@ -689,7 +661,7 @@ export const SepayPaymentManager: React.FC<SepayPaymentManagerProps> = ({ users 
                   onChange={e => setAuthType(e.target.value as SepayAuthType)}
                   className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-semibold"
                 >
-                  <option value="none">Không xác thực (Test / Demo)</option>
+                  <option value="none">Không xác thực (Bỏ qua kiểm tra chữ ký)</option>
                   <option value="api_key">API Key (Authorization: Apikey)</option>
                   <option value="hmac_sha256">HMAC-SHA256 (X-Sepay-Signature)</option>
                 </select>
@@ -1490,7 +1462,7 @@ export const SepayPaymentManager: React.FC<SepayPaymentManagerProps> = ({ users 
                           : log.matchStatus === 'underpaid'
                           ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
                           : log.matchStatus === 'unmatched'
-                          ? 'bg-violet-100 text-violet-800 dark:bg-violet-950/60 dark:text-violet-300'
+                          ? 'bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-300'
                           : 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
                       }`}
                     >
@@ -1499,7 +1471,7 @@ export const SepayPaymentManager: React.FC<SepayPaymentManagerProps> = ({ users 
                         : log.matchStatus === 'underpaid'
                         ? 'Chuyển thiếu tiền'
                         : log.matchStatus === 'unmatched'
-                        ? 'Chưa khớp đơn (Test/Khác)'
+                        ? 'Chưa khớp đơn'
                         : log.matchStatus === 'duplicate_ignored'
                         ? 'Trùng lặp (Đã bỏ qua)'
                         : log.matchStatus === 'ignored_out'
@@ -1735,6 +1707,7 @@ export const SepayPaymentManager: React.FC<SepayPaymentManagerProps> = ({ users 
           </div>
         </div>
       )}
+
       {/* Delete Confirmation Modal */}
       {confirmDeleteTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-sm">
