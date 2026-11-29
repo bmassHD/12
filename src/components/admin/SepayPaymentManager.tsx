@@ -6,6 +6,7 @@ import {
   CreditCard,
   DollarSign,
   ExternalLink,
+  FlaskConical,
   KeyRound,
   Landmark,
   Play,
@@ -17,15 +18,9 @@ import {
   ShieldCheck,
   Trash2,
   Webhook,
-  Wallet,
-  TrendingUp,
-  TrendingDown,
-  PieChart,
   X,
 } from 'lucide-react';
 import type {
-  DonationFund,
-  FundExpense,
   PaymentOrder,
   SepayAdminConfig,
   SepayAuthType,
@@ -37,16 +32,15 @@ import type {
 } from '../../types';
 import {
   adminMarkOrderPaid,
-  addFundExpense,
+  buildClientSepayQrUrl,
   checkAdminPaymentOrder,
   createAdminCustomPaymentOrder,
-  deleteAdminFund,
   deleteAdminPaymentOrder,
   deleteAdminWebhookLog,
-  fetchAdminFunds,
   fetchAdminSepayState,
   formatVnd,
-  saveAdminFund,
+  normalizeSepayQrTemplate,
+  runAdminSepaySandboxSuccess,
   saveAdminSepayConfig,
 } from '../../services/sepayService';
 import { useToast } from '../../contexts/ToastContext';
@@ -87,10 +81,12 @@ export const SepayPaymentManager: React.FC<SepayPaymentManagerProps> = ({ users 
   const [orderSuffixMinLength, setOrderSuffixMinLength] = useState(2);
   const [orderSuffixMaxLength, setOrderSuffixMaxLength] = useState(8);
   const [webhookUrl, setWebhookUrl] = useState('https://tyt.slhd.id.vn/hooks/sepay-payment');
-  const [qrTemplate, setQrTemplate] = useState<SepayBankTemplate>('compact2');
+  const [qrTemplate, setQrTemplate] = useState<SepayBankTemplate>('compact');
   const [authType, setAuthType] = useState<SepayAuthType>('none');
   const [newApiKey, setNewApiKey] = useState('');
   const [newHmacSecret, setNewHmacSecret] = useState('');
+  const [oauthClientId, setOauthClientId] = useState('');
+  const [newOauthClientSecret, setNewOauthClientSecret] = useState('');
   const [packages, setPackages] = useState<VipPackageConfig[]>([]);
   const [copiedWebhook, setCopiedWebhook] = useState(false);
 
@@ -112,7 +108,6 @@ export const SepayPaymentManager: React.FC<SepayPaymentManagerProps> = ({ users 
   const [customAmountVnd, setCustomAmountVnd] = useState('50000');
   const [customDurationDays, setCustomDurationDays] = useState('365');
   const [customNote, setCustomNote] = useState('');
-  const [customFundId, setCustomFundId] = useState('');
 
   const [previewQrOrder, setPreviewQrOrder] = useState<PaymentOrder | null>(null);
   const [checkingOrderCode, setCheckingOrderCode] = useState<string | null>(null);
@@ -126,34 +121,27 @@ export const SepayPaymentManager: React.FC<SepayPaymentManagerProps> = ({ users 
     | null
   >(null);
 
-  const [funds, setFunds] = useState<DonationFund[]>([]);
-  const [fundModalOpen, setFundModalOpen] = useState(false);
-  const [savingFund, setSavingFund] = useState(false);
-  const [editingFund, setEditingFund] = useState<Partial<DonationFund> | null>(null);
-  const [expenseModalFund, setExpenseModalFund] = useState<DonationFund | null>(null);
-  const [submittingExpense, setSubmittingExpense] = useState(false);
-  const [expensePurpose, setExpensePurpose] = useState('');
-  const [expenseAmount, setExpenseAmount] = useState('');
-  const [expenseDate, setExpenseDate] = useState(() => new Date().toISOString().split('T')[0]);
-  const [expenseNotes, setExpenseNotes] = useState('');
-  const [fundStatsFilter, setFundStatsFilter] = useState<'all' | 'day' | 'month' | 'year'>('all');
   const [markingPaidCode, setMarkingPaidCode] = useState<string | null>(null);
+  const [sandboxOrderCode, setSandboxOrderCode] = useState<string | null>(null);
 
-  const isAiStudioDevHost =
-    typeof window !== 'undefined' &&
-    /ais-(dev|pre)-.*\.run\.app$/i.test(window.location.hostname);
+  const resolvedWebhookPath = useMemo(() => {
+    const raw = webhookUrl.trim();
+    if (!raw) return '/hooks/sepay-payment';
+    if (raw.startsWith('/')) return raw.split('?')[0].replace(/\/+$/, '') || '/hooks/sepay-payment';
+    try {
+      return new URL(raw).pathname.replace(/\/+$/, '') || '/hooks/sepay-payment';
+    } catch {
+      return '/hooks/sepay-payment';
+    }
+  }, [webhookUrl]);
 
   const loadState = async (silent = false) => {
     if (!silent) setLoading(true);
     try {
-      const [data, loadedFunds] = await Promise.all([
-        fetchAdminSepayState(),
-        fetchAdminFunds(),
-      ]);
+      const data = await fetchAdminSepayState();
       setConfig(data.config);
       setOrders(data.orders || []);
       setWebhooks(data.webhooks || []);
-      setFunds(loadedFunds || []);
       setEnabled(Boolean(data.config.enabled));
       setBankCode(data.config.bankCode || 'MBBank');
       setBankName(data.config.bankName || 'MB Bank (Ngân hàng Quân Đội)');
@@ -171,8 +159,9 @@ export const SepayPaymentManager: React.FC<SepayPaymentManagerProps> = ({ users 
       setOrderSuffixMinLength(minLen);
       setOrderSuffixMaxLength(maxLen);
       setWebhookUrl(data.config.webhookUrl || 'https://tyt.slhd.id.vn/hooks/sepay-payment');
-      setQrTemplate(data.config.qrTemplate || 'compact2');
+      setQrTemplate(normalizeSepayQrTemplate(data.config.qrTemplate));
       setAuthType(data.config.authType || 'none');
+      setOauthClientId(data.config.oauthClientId || '');
       const loadedPackages = data.config.packages || [];
       setPackages(loadedPackages);
       if (loadedPackages.length > 0) {
@@ -289,14 +278,20 @@ export const SepayPaymentManager: React.FC<SepayPaymentManagerProps> = ({ users 
         authType,
         ...(newApiKey.trim() ? { apiKey: newApiKey.trim() } : {}),
         ...(newHmacSecret.trim() ? { hmacSecret: newHmacSecret.trim() } : {}),
+        ...(oauthClientId.trim() ? { oauthClientId: oauthClientId.trim() } : {}),
+        ...(newOauthClientSecret.trim() ? { oauthClientSecret: newOauthClientSecret.trim() } : {}),
         packages,
       });
       setConfig(updated);
+      setQrTemplate(normalizeSepayQrTemplate(updated.qrTemplate));
       setOrderPrefix(updated.orderPrefix);
       setOrderSuffixMinLength(updated.orderSuffixMinLength || 2);
       setOrderSuffixMaxLength(updated.orderSuffixMaxLength || 8);
+      setOauthClientId(updated.oauthClientId || '');
       setNewApiKey('');
       setNewHmacSecret('');
+      setNewOauthClientSecret('');
+      await loadState(true);
       showToast('success', 'Đã lưu cấu hình SePay & Giá Verify Tài Khoản');
     } catch (err: any) {
       showToast('error', 'Lưu cấu hình thất bại', err?.message);
@@ -343,12 +338,10 @@ export const SepayPaymentManager: React.FC<SepayPaymentManagerProps> = ({ users 
         amountVnd: amountNum,
         durationDays: Math.max(0, Math.round(Number(customDurationDays) || 0)),
         adminNote: customNote.trim() || undefined,
-        fundId: customFundId || undefined,
       });
       showToast('success', 'Đã tạo đơn hàng cấu hình số tiền riêng', formatVnd(amountNum));
       setCreateOrderOpen(false);
       setCustomNote('');
-      setCustomFundId('');
       await loadState(true);
     } catch (err: any) {
       showToast('error', 'Không thể tạo đơn hàng', err?.message);
@@ -371,105 +364,6 @@ export const SepayPaymentManager: React.FC<SepayPaymentManagerProps> = ({ users 
     }
   };
 
-  const handleSaveFundSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!editingFund?.name?.trim()) {
-      showToast('warning', 'Vui lòng nhập tên quỹ tài chính');
-      return;
-    }
-    setSavingFund(true);
-    try {
-      await saveAdminFund(editingFund);
-      showToast('success', 'Đã lưu thông tin quỹ tài chính');
-      setFundModalOpen(false);
-      setEditingFund(null);
-      const loaded = await fetchAdminFunds();
-      setFunds(loaded);
-    } catch (err: any) {
-      showToast('error', 'Không thể lưu quỹ', err?.message);
-    } finally {
-      setSavingFund(false);
-    }
-  };
-
-  const handleDeleteFundSubmit = async (fundId: string) => {
-    try {
-      await deleteAdminFund(fundId);
-      showToast('success', 'Đã xóa quỹ tài chính');
-      setFunds(prev => prev.filter(f => f.id !== fundId));
-    } catch (err: any) {
-      showToast('error', 'Không thể xóa quỹ', err?.message);
-    }
-  };
-
-  const handleAddExpenseSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!expenseModalFund || !expensePurpose.trim() || !expenseAmount) return;
-    const amountNum = Math.max(1, Number(expenseAmount) || 0);
-    setSubmittingExpense(true);
-    try {
-      const updatedFund = await addFundExpense({
-        fundId: expenseModalFund.id,
-        purpose: expensePurpose.trim(),
-        amountVnd: amountNum,
-        expenseDate,
-        notes: expenseNotes.trim() || undefined,
-      });
-      showToast('success', 'Đã ghi nhận dòng tiền ra (chi quỹ)', formatVnd(amountNum));
-      setExpenseModalFund(null);
-      setExpensePurpose('');
-      setExpenseAmount('');
-      setExpenseNotes('');
-      setFunds(prev => prev.map(f => (f.id === updatedFund.id ? updatedFund : f)));
-    } catch (err: any) {
-      showToast('error', 'Không thể ghi nhận chi quỹ', err?.message);
-    } finally {
-      setSubmittingExpense(false);
-    }
-  };
-
-  const getFundCashInStats = (fund: DonationFund) => {
-    const now = new Date();
-    const todayStr = now.toISOString().split('T')[0];
-    const currentMonthStr = todayStr.slice(0, 7);
-    const currentYearStr = todayStr.slice(0, 4);
-
-    const fundOrders = orders.filter(
-      o =>
-        o.status === 'paid' &&
-        (o.fundId === fund.id || (fund.orderPrefix && o.orderCode.startsWith(fund.orderPrefix)))
-    );
-
-    let totalAll = 0;
-    let totalDay = 0;
-    let totalMonth = 0;
-    let totalYear = 0;
-
-    fundOrders.forEach(o => {
-      const amount = o.paidAmountVnd || o.amountVnd || 0;
-      const orderDateStr = (o.paidAt || o.createdAt || '').split('T')[0];
-      totalAll += amount;
-      if (orderDateStr === todayStr) totalDay += amount;
-      if (orderDateStr.startsWith(currentMonthStr)) totalMonth += amount;
-      if (orderDateStr.startsWith(currentYearStr)) totalYear += amount;
-    });
-
-    const totalExpense = (fund.expenses || []).reduce((sum, exp) => sum + (exp.amountVnd || 0), 0);
-    const balance = totalAll - totalExpense;
-    const progressPercent = fund.targetAmountVnd > 0 ? Math.min(100, Math.round((totalAll / fund.targetAmountVnd) * 100)) : 100;
-
-    return {
-      totalAll,
-      totalDay,
-      totalMonth,
-      totalYear,
-      totalExpense,
-      balance,
-      progressPercent,
-      ordersCount: fundOrders.length,
-    };
-  };
-
   const handleCheckOrderPayment = async (orderCode: string) => {
     setCheckingOrderCode(orderCode);
     try {
@@ -487,6 +381,20 @@ export const SepayPaymentManager: React.FC<SepayPaymentManagerProps> = ({ users 
       showToast('error', `Kiểm tra đơn ${orderCode} thất bại`, err?.message);
     } finally {
       setCheckingOrderCode(null);
+    }
+  };
+
+  const handleSandboxOrderSuccess = async (orderCode: string) => {
+    setSandboxOrderCode(orderCode);
+    try {
+      const res = await runAdminSepaySandboxSuccess(orderCode);
+      setOrders(prev => prev.map(o => (o.orderCode === orderCode ? res.order : o)));
+      showToast('success', `Sandbox thành công đơn ${orderCode}`, 'Đã đánh dấu thanh toán và kích hoạt Verify.');
+      await loadState(true);
+    } catch (err: any) {
+      showToast('error', `Sandbox đơn ${orderCode} thất bại`, err?.message);
+    } finally {
+      setSandboxOrderCode(null);
     }
   };
 
@@ -613,14 +521,35 @@ export const SepayPaymentManager: React.FC<SepayPaymentManagerProps> = ({ users 
 
             <div className="space-y-3 text-xs">
               <div>
-                <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Webhook URL nhận POST từ SePay
-                </label>
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300">
+                    Webhook URL nhận POST từ SePay (Có thể tùy chỉnh)
+                  </label>
+                  <div className="flex items-center gap-2 text-[11px]">
+                    {typeof window !== 'undefined' && (
+                      <button
+                        type="button"
+                        onClick={() => setWebhookUrl(`${window.location.origin}${resolvedWebhookPath}`)}
+                        className="text-sky-600 dark:text-sky-400 hover:underline font-semibold cursor-pointer"
+                      >
+                        Dùng domain hiện tại
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setWebhookUrl('https://tyt.slhd.id.vn/hooks/sepay-payment')}
+                      className="text-emerald-600 dark:text-emerald-400 hover:underline font-semibold cursor-pointer"
+                    >
+                      Đặt mặc định
+                    </button>
+                  </div>
+                </div>
                 <div className="flex items-center gap-2">
                   <input
-                    type="url"
+                    type="text"
                     value={webhookUrl}
                     onChange={e => setWebhookUrl(e.target.value)}
+                    placeholder="https://ten-mien-cua-ban/hooks/sepay-payment hoặc /hooks/ten-tuy-chinh"
                     className="flex-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-mono text-emerald-700 dark:text-emerald-300 font-semibold"
                   />
                   <button
@@ -633,23 +562,9 @@ export const SepayPaymentManager: React.FC<SepayPaymentManagerProps> = ({ users 
                     <span>Sao chép</span>
                   </button>
                 </div>
-                <p className="text-[11px] text-slate-500 mt-1">
-                  Khai báo URL này trong trang quản trị <a href="https://my.sepay.vn" target="_blank" rel="noreferrer" className="text-emerald-600 hover:underline inline-flex items-center gap-0.5">my.sepay.vn <ExternalLink className="w-3 h-3" /></a> · Sự kiện: Tiền vào (in).
+                <p className="text-[11px] text-slate-500 mt-1 leading-relaxed">
+                  Khai báo URL này trong <a href="https://my.sepay.vn" target="_blank" rel="noreferrer" className="text-emerald-600 hover:underline inline-flex items-center gap-0.5">my.sepay.vn <ExternalLink className="w-3 h-3" /></a> · Sự kiện: Tiền vào (in). Server tự động mở route POST tại <strong className="font-mono text-slate-700 dark:text-slate-200">{resolvedWebhookPath}</strong> (trên Vercel ưu tiên đường dẫn bắt đầu bằng <span className="font-mono">/hooks/...</span> hoặc <span className="font-mono">/api/hooks/...</span>).
                 </p>
-                {isAiStudioDevHost && (
-                  <div className="mt-2 p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-[11px] text-amber-800 dark:text-amber-300 leading-relaxed">
-                    <strong>Lưu ý triển khai chính thức:</strong> URL Webhook chính thức của hệ thống là <span className="font-mono font-bold">https://tyt.slhd.id.vn/hooks/sepay-payment</span>. Khi người dùng hoặc đơn vị chuyển khoản thành công, SePay sẽ gửi thông báo trực tiếp đến server để hệ thống kích hoạt tự động.
-                    {webhookUrl !== 'https://tyt.slhd.id.vn/hooks/sepay-payment' && (
-                      <button
-                        type="button"
-                        onClick={() => setWebhookUrl('https://tyt.slhd.id.vn/hooks/sepay-payment')}
-                        className="ml-1.5 underline font-bold cursor-pointer"
-                      >
-                        Đặt lại về URL Production
-                      </button>
-                    )}
-                  </div>
-                )}
               </div>
 
               <div>
@@ -661,10 +576,31 @@ export const SepayPaymentManager: React.FC<SepayPaymentManagerProps> = ({ users 
                   onChange={e => setAuthType(e.target.value as SepayAuthType)}
                   className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-semibold"
                 >
-                  <option value="none">Không xác thực (Bỏ qua kiểm tra chữ ký)</option>
-                  <option value="api_key">API Key (Authorization: Apikey)</option>
-                  <option value="hmac_sha256">HMAC-SHA256 (X-Sepay-Signature)</option>
+                  <option value="none">Không xác thực (Chỉ dùng thử nghiệm)</option>
+                  <option value="api_key">API Key (Authorization: Apikey YOUR_API_KEY)</option>
+                  <option value="hmac_sha256">HMAC-SHA256 (X-SePay-Signature + X-SePay-Timestamp)</option>
+                  <option value="oauth2">OAuth 2.0 (Bearer Token · Client Credentials)</option>
                 </select>
+                <div className="mt-1.5 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                  {authType === 'none' && (
+                    <span>Không kiểm tra header bảo mật khi nhận POST. Chỉ nên dùng khi kiểm thử nội bộ.</span>
+                  )}
+                  {authType === 'api_key' && (
+                    <span>
+                      Kiểm tra chính xác header <code className="font-mono font-bold text-emerald-700 dark:text-emerald-300">Authorization: Apikey YOUR_API_KEY</code> bằng so sánh constant-time theo chuẩn SePay.
+                    </span>
+                  )}
+                  {authType === 'hmac_sha256' && (
+                    <span>
+                      Kiểm tra chính xác cặp header <code className="font-mono font-bold text-emerald-700 dark:text-emerald-300">X-SePay-Signature: sha256=&#123;hex&#125;</code> và <code className="font-mono font-bold text-emerald-700 dark:text-emerald-300">X-SePay-Timestamp</code> (chênh lệch ≤ 300s) ký trên chuỗi <code className="font-mono">&#123;timestamp&#125;.&#123;raw_body&#125;</code>.
+                    </span>
+                  )}
+                  {authType === 'oauth2' && (
+                    <span>
+                      SePay gọi <code className="font-mono font-bold text-emerald-700 dark:text-emerald-300">POST /oauth/token</code> (<span className="font-mono">grant_type=client_credentials</span>) để lấy Bearer Token, sau đó gửi webhook kèm header <code className="font-mono font-bold text-emerald-700 dark:text-emerald-300">Authorization: Bearer &#123;access_token&#125;</code>.
+                    </span>
+                  )}
+                </div>
               </div>
 
               {/* Tiền tố & Hậu tố mã thanh toán khớp SePay */}
@@ -749,11 +685,25 @@ export const SepayPaymentManager: React.FC<SepayPaymentManagerProps> = ({ users 
                 <div>
                   <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1 flex items-center justify-between">
                     <span>SePay API Key {config?.hasApiKey ? `(Hiện có: ${config.apiKeyMasked})` : ''}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const bytes = new Uint8Array(24);
+                        crypto.getRandomValues(bytes);
+                        const generated = 'sepay_key_' + Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+                        setNewApiKey(generated);
+                        void navigator.clipboard?.writeText(generated).catch(() => {});
+                        showToast('info', 'Đã tạo & sao chép API Key mới', 'Nhớ bấm Lưu cấu hình và dán khóa này vào my.sepay.vn.');
+                      }}
+                      className="text-[11px] text-emerald-600 hover:underline font-bold cursor-pointer"
+                    >
+                      Tạo khóa ngẫu nhiên
+                    </button>
                   </label>
                   <div className="relative">
                     <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
                     <input
-                      type="password"
+                      type="text"
                       value={newApiKey}
                       onChange={e => setNewApiKey(e.target.value)}
                       placeholder={config?.hasApiKey ? 'Nhập khóa mới để thay thế (để trống giữ nguyên)' : 'Nhập API Key cấu hình trên my.sepay.vn'}
@@ -765,18 +715,115 @@ export const SepayPaymentManager: React.FC<SepayPaymentManagerProps> = ({ users 
 
               {authType === 'hmac_sha256' && (
                 <div>
-                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    SePay HMAC Secret {config?.hasHmacSecret ? `(Hiện có: ${config.hmacSecretMasked})` : ''}
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1 flex items-center justify-between">
+                    <span>SePay HMAC Secret {config?.hasHmacSecret ? `(Hiện có: ${config.hmacSecretMasked})` : ''}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const bytes = new Uint8Array(32);
+                        crypto.getRandomValues(bytes);
+                        const generated = 'whsec_' + Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+                        setNewHmacSecret(generated);
+                        void navigator.clipboard?.writeText(generated).catch(() => {});
+                        showToast('info', 'Đã tạo & sao chép HMAC Secret mới', 'Nhớ bấm Lưu cấu hình và dán secret này vào my.sepay.vn.');
+                      }}
+                      className="text-[11px] text-emerald-600 hover:underline font-bold cursor-pointer"
+                    >
+                      Tạo Secret ngẫu nhiên
+                    </button>
                   </label>
                   <div className="relative">
                     <ShieldCheck className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
                     <input
-                      type="password"
+                      type="text"
                       value={newHmacSecret}
                       onChange={e => setNewHmacSecret(e.target.value)}
-                      placeholder={config?.hasHmacSecret ? 'Nhập secret mới để thay thế' : 'Nhập HMAC Secret Key từ SePay'}
+                      placeholder={config?.hasHmacSecret ? 'Nhập secret mới để thay thế (để trống giữ nguyên)' : 'Nhập HMAC Secret Key từ SePay'}
                       className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-mono"
                     />
+                  </div>
+                </div>
+              )}
+
+              {authType === 'oauth2' && (
+                <div className="p-3 rounded-xl border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/50 dark:bg-emerald-950/20 space-y-2.5">
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <span className="font-semibold text-slate-700 dark:text-slate-300">
+                        OAuth 2.0 Token Endpoint (Khai báo trên SePay)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const tokenUrl = (() => {
+                            try {
+                              return `${new URL(webhookUrl).origin}/oauth/token`;
+                            } catch {
+                              return 'https://tyt.slhd.id.vn/oauth/token';
+                            }
+                          })();
+                          void navigator.clipboard?.writeText(tokenUrl).catch(() => {});
+                          showToast('success', 'Đã sao chép OAuth Token URL', tokenUrl);
+                        }}
+                        className="text-[11px] text-emerald-600 hover:underline font-bold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Copy className="w-3 h-3" />
+                        <span>Sao chép Token URL</span>
+                      </button>
+                    </div>
+                    <div className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono text-[11px] text-emerald-700 dark:text-emerald-300 break-all">
+                      {(() => {
+                        try {
+                          return `${new URL(webhookUrl).origin}/oauth/token`;
+                        } catch {
+                          return 'https://tyt.slhd.id.vn/oauth/token';
+                        }
+                      })()}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        Client ID
+                      </label>
+                      <input
+                        type="text"
+                        value={oauthClientId}
+                        onChange={e => setOauthClientId(e.target.value)}
+                        placeholder="Ví dụ: sepay_tyt_client"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1 flex items-center justify-between">
+                        <span>Client Secret {config?.hasOauthClientSecret ? `(${config.oauthClientSecretMasked})` : ''}</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const bytes = new Uint8Array(24);
+                            crypto.getRandomValues(bytes);
+                            const generated = 'sec_' + Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+                            if (!oauthClientId.trim()) {
+                              setOauthClientId(`sepay_${(orderPrefix || 'TYT').toLowerCase()}_webhook`);
+                            }
+                            setNewOauthClientSecret(generated);
+                            void navigator.clipboard?.writeText(generated).catch(() => {});
+                            showToast('info', 'Đã tạo & sao chép Client Secret', 'Nhớ bấm Lưu cấu hình trước khi test kết nối từ SePay.');
+                          }}
+                          className="text-[11px] text-emerald-600 hover:underline font-bold cursor-pointer"
+                        >
+                          Tạo ngẫu nhiên
+                        </button>
+                      </label>
+                      <input
+                        type="text"
+                        value={newOauthClientSecret}
+                        onChange={e => setNewOauthClientSecret(e.target.value)}
+                        placeholder={config?.hasOauthClientSecret ? 'Nhập secret mới để thay thế' : 'Nhập OAuth Client Secret'}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono"
+                      />
+                    </div>
                   </div>
                 </div>
               )}
@@ -854,20 +901,61 @@ export const SepayPaymentManager: React.FC<SepayPaymentManagerProps> = ({ users 
                 />
               </div>
 
-              <div className="sm:col-span-2">
-                <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Giao diện VietQR SePay (`qr.sepay.vn`)
-                </label>
-                <select
-                  value={qrTemplate}
-                  onChange={e => setQrTemplate(e.target.value as SepayBankTemplate)}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
-                >
-                  <option value="compact2">compact2 (QR + Logo + Số tiền + Nội dung)</option>
-                  <option value="compact">compact (QR gọn)</option>
-                  <option value="qr_only">qr_only (Chỉ mã QR)</option>
-                  <option value="print">print (Mẫu in)</option>
-                </select>
+              <div className="sm:col-span-2 space-y-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Giao diện VietQR SePay (`qr.sepay.vn`)
+                  </label>
+                  <select
+                    value={qrTemplate}
+                    onChange={e => setQrTemplate(normalizeSepayQrTemplate(e.target.value))}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                  >
+                    <option value="compact">compact — Khung gọn kèm logo VietQR, Ngân hàng &amp; SePay (540×540)</option>
+                    <option value="qronly">qronly — Chỉ mã QR thuần túy, không khung/logo (360×360)</option>
+                    <option value="default">Mặc định — Ảnh QR tiêu chuẩn VietQR SePay (360×360)</option>
+                    <option value="standee">standee — Mẫu Standee / In ấn đầy đủ thông tin (540×861)</option>
+                  </select>
+                </div>
+
+                {(subAccount.trim() || accountNumber.trim()) && (
+                  <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-800/50 flex flex-col sm:flex-row items-center gap-4">
+                    <div className="w-32 min-h-[128px] rounded-xl bg-white p-1.5 border border-slate-200 flex items-center justify-center shrink-0">
+                      <img
+                        src={buildClientSepayQrUrl({
+                          bankCode,
+                          accountNumber,
+                          subAccount,
+                          amountVnd: packages[0]?.priceVnd || 50000,
+                          orderCode: `${orderPrefix || 'TYT'}1234`,
+                          qrTemplate,
+                        })}
+                        alt={`Xem trước mẫu VietQR ${qrTemplate}`}
+                        referrerPolicy="no-referrer"
+                        className="w-full max-h-48 object-contain rounded-lg"
+                      />
+                    </div>
+                    <div className="space-y-1.5 min-w-0 text-[11px]">
+                      <div className="font-bold text-slate-800 dark:text-slate-100">
+                        Xem trước trực tiếp từ <span className="font-mono">qr.sepay.vn</span>
+                      </div>
+                      <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
+                        Mẫu đang chọn: <strong className="font-mono text-emerald-700 dark:text-emerald-300">{qrTemplate === 'default' ? 'Mặc định (không truyền template)' : `template=${qrTemplate}`}</strong> · TK nhận:{' '}
+                        <strong className="font-mono text-slate-900 dark:text-white">{subAccount.trim() || accountNumber.trim()}</strong> ({bankCode})
+                      </p>
+                      <div className="font-mono text-[10px] text-slate-500 dark:text-slate-400 break-all">
+                        {buildClientSepayQrUrl({
+                          bankCode,
+                          accountNumber,
+                          subAccount,
+                          amountVnd: packages[0]?.priceVnd || 50000,
+                          orderCode: `${orderPrefix || 'TYT'}1234`,
+                          qrTemplate,
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           </div>
@@ -1138,6 +1226,17 @@ export const SepayPaymentManager: React.FC<SepayPaymentManagerProps> = ({ users 
                           <>
                             <button
                               type="button"
+                              disabled={sandboxOrderCode === order.orderCode}
+                              onClick={() => void handleSandboxOrderSuccess(order.orderCode)}
+                              className="p-1.5 rounded-lg bg-violet-600 hover:bg-violet-700 text-white cursor-pointer transition disabled:opacity-60"
+                              title="Sandbox thành công (Admin)"
+                            >
+                              <FlaskConical
+                                className={`w-4 h-4 ${sandboxOrderCode === order.orderCode ? 'animate-pulse' : ''}`}
+                              />
+                            </button>
+                            <button
+                              type="button"
                               disabled={checkingOrderCode === order.orderCode}
                               onClick={() => void handleCheckOrderPayment(order.orderCode)}
                               className="p-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer transition disabled:opacity-60"
@@ -1173,179 +1272,6 @@ export const SepayPaymentManager: React.FC<SepayPaymentManagerProps> = ({ users 
                 ))}
               </tbody>
             </table>
-          </div>
-        )}
-      </div>
-
-      {/* Quản Lý Quỹ Tài Chính & Từ Thiện */}
-      <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-3">
-          <div>
-            <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-              <Wallet className="w-5 h-5 text-emerald-600" />
-              <span>Quản Lý Quỹ Tài Chính &amp; Từ Thiện Cộng Đồng ({funds.length})</span>
-            </h3>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Admin có thể tạo nhiều quỹ, cấu hình SePay riêng hoặc dùng chung preset, theo dõi dòng tiền vào (theo ngày/tháng/năm/tất cả) và khai báo dòng tiền ra (chi quỹ).
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <select
-              value={fundStatsFilter}
-              onChange={e => setFundStatsFilter(e.target.value as any)}
-              className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-semibold"
-            >
-              <option value="all">Thống kê: Tất cả thời gian</option>
-              <option value="day">Thống kê: Hôm nay</option>
-              <option value="month">Thống kê: Tháng này</option>
-              <option value="year">Thống kê: Năm nay</option>
-            </select>
-            <button
-              type="button"
-              onClick={() => {
-                setEditingFund({ name: '', description: '', targetAmountVnd: 5000000, usePresetSepayConfig: true });
-                setFundModalOpen(true);
-              }}
-              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-sm"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Tạo quỹ mới</span>
-            </button>
-          </div>
-        </div>
-
-        {funds.length === 0 ? (
-          <div className="py-8 text-center text-xs text-slate-500">
-            Chưa có quỹ tài chính nào được tạo. Nhấn &ldquo;Tạo quỹ mới&rdquo; để bắt đầu quản lý đóng góp và chi tiêu quỹ.
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            {funds.map(fund => {
-              const stats = getFundCashInStats(fund);
-              const activeStatsTotal =
-                fundStatsFilter === 'day'
-                  ? stats.totalDay
-                  : fundStatsFilter === 'month'
-                  ? stats.totalMonth
-                  : fundStatsFilter === 'year'
-                  ? stats.totalYear
-                  : stats.totalAll;
-
-              return (
-                <div
-                  key={fund.id}
-                  className="p-5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 space-y-4"
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <h4 className="text-sm font-extrabold text-slate-900 dark:text-white">{fund.name}</h4>
-                      {fund.description && (
-                        <p className="text-xs text-slate-500 mt-1 leading-relaxed">{fund.description}</p>
-                      )}
-                    </div>
-                    <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => setExpenseModalFund(fund)}
-                        className="p-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white cursor-pointer transition"
-                        title="Khai báo dòng tiền ra (Chi quỹ)"
-                      >
-                        <TrendingDown className="w-4 h-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditingFund(fund);
-                          setFundModalOpen(true);
-                        }}
-                        className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 cursor-pointer transition"
-                        title="Chỉnh sửa quỹ"
-                      >
-                        <ExternalLink className="w-4 h-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteFundSubmit(fund.id)}
-                        className="p-1.5 rounded-lg border border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer transition"
-                        title="Xóa quỹ"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Financial Metrics */}
-                  <div className="grid grid-cols-3 gap-2 text-xs">
-                    <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800">
-                      <div className="text-[10px] text-slate-500 flex items-center gap-1">
-                        <TrendingUp className="w-3 h-3 text-emerald-600" />
-                        <span>Tiền vào ({fundStatsFilter})</span>
-                      </div>
-                      <div className="font-mono font-extrabold text-emerald-700 dark:text-emerald-300 mt-1 text-sm">
-                        {formatVnd(activeStatsTotal)}
-                      </div>
-                    </div>
-
-                    <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800">
-                      <div className="text-[10px] text-slate-500 flex items-center gap-1">
-                        <TrendingDown className="w-3 h-3 text-rose-600" />
-                        <span>Tổng chi (Dòng tiền ra)</span>
-                      </div>
-                      <div className="font-mono font-extrabold text-rose-700 dark:text-rose-300 mt-1 text-sm">
-                        {formatVnd(stats.totalExpense)}
-                      </div>
-                    </div>
-
-                    <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800">
-                      <div className="text-[10px] text-slate-500 flex items-center gap-1">
-                        <PieChart className="w-3 h-3 text-sky-600" />
-                        <span>Số dư quỹ thực tế</span>
-                      </div>
-                      <div className={`font-mono font-extrabold mt-1 text-sm ${stats.balance >= 0 ? 'text-sky-700 dark:text-sky-300' : 'text-rose-600'}`}>
-                        {formatVnd(stats.balance)}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Visual Progress Line */}
-                  <div className="space-y-1.5 text-xs">
-                    <div className="flex justify-between font-semibold text-slate-600 dark:text-slate-400">
-                      <span>Mục tiêu: {formatVnd(fund.targetAmountVnd)}</span>
-                      <span>{stats.progressPercent}% mục tiêu</span>
-                    </div>
-                    <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
-                      <div
-                        className="h-full bg-gradient-to-r from-emerald-500 to-teal-600 transition-all duration-300"
-                        style={{ width: `${stats.progressPercent}%` }}
-                      />
-                    </div>
-                  </div>
-
-                  {/* Recent Expenses List */}
-                  {fund.expenses && fund.expenses.length > 0 && (
-                    <div className="pt-2 border-t border-slate-200/70 dark:border-slate-700/70 space-y-1.5 text-[11px]">
-                      <div className="font-bold text-slate-700 dark:text-slate-300 flex items-center justify-between">
-                        <span>Nhật ký dòng tiền ra gần nhất ({fund.expenses.length})</span>
-                      </div>
-                      <div className="space-y-1 max-h-32 overflow-y-auto">
-                        {fund.expenses.map(exp => (
-                          <div key={exp.id} className="p-2 rounded-lg bg-white dark:bg-slate-900/60 flex items-center justify-between gap-2">
-                            <div>
-                              <div className="font-semibold text-slate-800 dark:text-slate-200">{exp.purpose}</div>
-                              <div className="text-[10px] text-slate-400">{exp.expenseDate} {exp.notes ? `· ${exp.notes}` : ''}</div>
-                            </div>
-                            <div className="font-mono font-bold text-rose-600 shrink-0">
-                              -{formatVnd(exp.amountVnd)}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              );
-            })}
           </div>
         )}
       </div>
@@ -1411,7 +1337,7 @@ export const SepayPaymentManager: React.FC<SepayPaymentManagerProps> = ({ users 
 
         {webhooks.length === 0 ? (
           <p className="text-xs text-slate-500 py-4 text-center">
-            Chưa nhận được webhook nào tại <span className="font-mono">/hooks/sepay-payment</span>.
+            Chưa nhận được webhook nào tại <span className="font-mono">{resolvedWebhookPath}</span>.
           </p>
         ) : filteredWebhooks.length === 0 ? (
           <div className="py-6 text-center text-xs text-slate-500 space-y-2">
@@ -1673,11 +1599,22 @@ export const SepayPaymentManager: React.FC<SepayPaymentManagerProps> = ({ users 
             </div>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-center text-xs">
               <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800 flex items-center justify-center">
-                {previewQrOrder.qrUrl && (
+                {(previewQrOrder.qrUrl || config?.accountNumber) && (
                   <img
-                    src={previewQrOrder.qrUrl}
+                    src={
+                      previewQrOrder.qrUrl ||
+                      buildClientSepayQrUrl({
+                        bankCode: config?.bankCode || bankCode,
+                        accountNumber: config?.accountNumber || accountNumber,
+                        subAccount: config?.subAccount || subAccount,
+                        amountVnd: previewQrOrder.amountVnd,
+                        orderCode: previewQrOrder.orderCode,
+                        qrTemplate: config?.qrTemplate || qrTemplate,
+                      })
+                    }
                     alt={`VietQR ${previewQrOrder.orderCode}`}
-                    className="w-56 h-auto rounded-xl"
+                    referrerPolicy="no-referrer"
+                    className="w-60 max-h-80 object-contain rounded-xl bg-white p-1.5"
                   />
                 )}
               </div>

@@ -493,6 +493,7 @@ interface AuthContextType {
   activeRole: RoleType;
   activeAccountType: AccountType;
   isAdmin: boolean;
+  isActualAdmin: boolean;
   isStaff: boolean;
   isCitizen: boolean;
   isPrimaryAdmin: boolean;
@@ -4144,6 +4145,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         activeRole,
         activeAccountType,
         isAdmin,
+        isActualAdmin,
         isStaff,
         isCitizen,
         isPrimaryAdmin,

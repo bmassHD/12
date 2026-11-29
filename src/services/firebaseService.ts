@@ -70,6 +70,8 @@ import {
   LegacyUserSnapshot,
   UserMigrationClaim,
   EpidemicCase,
+  NavLabelConfig,
+  NavLabelOverride,
 } from '../types';
 import { getOrCreateDeviceId } from './systemNotificationService';
 
@@ -182,6 +184,7 @@ export const emptySystemSettings: SystemSettings = {
   },
   hiddenTabs: [],
   tabMaintenance: {},
+  navLabelConfig: {},
   editorialBoard: '',
   responsiblePerson: '',
   copyrightText: '',
@@ -244,6 +247,101 @@ export const CONTROLLABLE_SIDEBAR_TABS: SidebarTabDefinition[] = [
   { id: 'telehealth', label: 'Bác sĩ cho mọi nhà', hash: '#bac-si-cho-moi-nha', group: 'TIỆN ÍCH DÂN CƯ' },
   { id: 'feedback_tracking', label: 'Phản ánh', hash: '#phan-anh', group: 'TIỆN ÍCH DÂN CƯ' },
 ];
+
+export interface PortalNavGroupDefinition {
+  id: 'overview' | 'schedules' | 'maps' | 'citizen' | 'media' | 'system';
+  defaultTitle: string;
+  tabIds: string[];
+}
+
+export const PORTAL_NAV_GROUP_DEFINITIONS: PortalNavGroupDefinition[] = [
+  {
+    id: 'overview',
+    defaultTitle: 'Tổng quan',
+    tabIds: ['portal', 'personnel_directory', 'org_chart'],
+  },
+  {
+    id: 'schedules',
+    defaultTitle: 'Lịch',
+    tabIds: ['duty', 'business_trip', 'vaccination', 'events'],
+  },
+  {
+    id: 'maps',
+    defaultTitle: 'Cấp cứu & Bản đồ',
+    tabIds: ['rescue', 'offline_emergency', 'map', 'nearby_facilities'],
+  },
+  {
+    id: 'citizen',
+    defaultTitle: 'Tiện ích',
+    tabIds: ['bhyt_lookup', 'telehealth', 'feedback_tracking', 'apps'],
+  },
+  {
+    id: 'media',
+    defaultTitle: 'Tin tức',
+    tabIds: ['news', 'documents'],
+  },
+  {
+    id: 'system',
+    defaultTitle: 'Tài khoản',
+    tabIds: ['admin', 'vip_premium', 'verified_portal', 'account'],
+  },
+];
+
+export const PORTAL_EXTRA_CUSTOMIZABLE_TABS: Array<{ id: string; label: string; hash: string }> = [
+  { id: 'admin', label: 'Bảng Quản trị Trạm', hash: '#quan-tri' },
+  { id: 'vip_premium', label: 'Xác minh Tài khoản', hash: '#verify' },
+  { id: 'verified_portal', label: 'Site Riêng Verified', hash: '#verified-site' },
+  { id: 'account', label: 'Tài khoản & Đăng nhập', hash: '#tai-khoan' },
+];
+
+export function resolveNavLabelOverride(
+  map: Record<string, NavLabelOverride> | undefined,
+  id: string,
+  defaultLabel: string,
+  defaultBadge?: string
+): { label: string; badge?: string; hasCustomLabel: boolean; hasCustomBadge: boolean } {
+  const entry = map?.[id];
+  const customLabel = typeof entry?.label === 'string' ? entry.label.trim() : '';
+  const customBadge = typeof entry?.badge === 'string' ? entry.badge.trim() : '';
+  return {
+    label: customLabel || defaultLabel,
+    badge: customBadge || defaultBadge,
+    hasCustomLabel: Boolean(customLabel),
+    hasCustomBadge: Boolean(customBadge),
+  };
+}
+
+function cleanOverrideMap(
+  raw?: Record<string, NavLabelOverride>
+): Record<string, NavLabelOverride> {
+  if (!raw || typeof raw !== 'object') return {};
+  const cleaned: Record<string, NavLabelOverride> = {};
+  Object.entries(raw).forEach(([key, val]) => {
+    if (!key || !val || typeof val !== 'object') return;
+    const label = typeof val.label === 'string' ? val.label.trim().slice(0, 80) : '';
+    const badge = typeof val.badge === 'string' ? val.badge.trim().slice(0, 24) : '';
+    if (label || badge) {
+      cleaned[key] = {
+        ...(label ? { label } : {}),
+        ...(badge ? { badge } : {}),
+      };
+    }
+  });
+  return cleaned;
+}
+
+export function sanitizeNavLabelConfig(
+  raw?: NavLabelConfig | null,
+  updatedAt?: string
+): NavLabelConfig {
+  return {
+    publicGroups: cleanOverrideMap(raw?.publicGroups),
+    publicTabs: cleanOverrideMap(raw?.publicTabs),
+    adminGroups: cleanOverrideMap(raw?.adminGroups),
+    adminTabs: cleanOverrideMap(raw?.adminTabs),
+    ...(updatedAt ? { updatedAt } : raw?.updatedAt ? { updatedAt: raw.updatedAt } : {}),
+  };
+}
 
 export const DEFAULT_PORTAL_APP_CATEGORIES: string[] = [
   'Dịch vụ công',

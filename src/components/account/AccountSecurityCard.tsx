@@ -1644,14 +1644,24 @@ export const AccountSecurityCard: React.FC<AccountSecurityCardProps> = ({
                     label={itemByKey.paid_verify.statusLabel}
                     tone={itemByKey.paid_verify.tone}
                   />
-                  {setCurrentView && !itemByKey.paid_verify.done && (
-                    <button
-                      type="button"
-                      onClick={() => setCurrentView('vip_premium')}
-                      className="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-bold cursor-pointer transition whitespace-nowrap"
-                    >
-                      Mua Verify
-                    </button>
+                  {setCurrentView && (
+                    itemByKey.paid_verify.done ? (
+                      <button
+                        type="button"
+                        onClick={() => setCurrentView('verified_portal')}
+                        className="px-2.5 py-1.5 rounded-lg bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-500 text-white text-[11px] font-bold cursor-pointer transition whitespace-nowrap"
+                      >
+                        Site Verified
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setCurrentView('vip_premium')}
+                        className="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-bold cursor-pointer transition whitespace-nowrap"
+                      >
+                        Mua Verify
+                      </button>
+                    )
                   )}
                 </div>
               </div>

@@ -1,7 +1,5 @@
 import { auth } from '../firebase/config';
 import type {
-  DonationFund,
-  FundExpense,
   PaymentOrder,
   SepayAdminConfig,
   SepayAuthType,
@@ -14,6 +12,33 @@ import type {
 
 export function formatVnd(amount: number): string {
   return `${Math.max(0, Math.round(Number(amount) || 0)).toLocaleString('vi-VN')} đ`;
+}
+
+export function normalizeSepayQrTemplate(raw: unknown): SepayBankTemplate {
+  const val = String(raw || '').trim().toLowerCase();
+  if (val === 'qronly' || val === 'qr_only') return 'qronly';
+  if (val === 'standee' || val === 'print') return 'standee';
+  if (val === 'default' || val === 'standard') return 'default';
+  if (val === 'compact' || val === 'compact2') return 'compact';
+  return 'compact';
+}
+
+export function buildClientSepayQrUrl(params: {
+  bankCode: string;
+  accountNumber: string;
+  subAccount?: string;
+  amountVnd: number;
+  orderCode: string;
+  qrTemplate?: SepayBankTemplate | string;
+}): string {
+  const effectiveAcc = String(params.subAccount || params.accountNumber || '').trim();
+  const acc = encodeURIComponent(effectiveAcc);
+  const bank = encodeURIComponent(String(params.bankCode || 'MBBank').trim());
+  const amount = Math.max(0, Math.round(Number(params.amountVnd) || 0));
+  const des = encodeURIComponent(String(params.orderCode || '').trim());
+  const template = normalizeSepayQrTemplate(params.qrTemplate);
+  const base = `https://qr.sepay.vn/img?acc=${acc}&bank=${bank}&amount=${amount}&des=${des}`;
+  return template === 'default' ? base : `${base}&template=${encodeURIComponent(template)}`;
 }
 
 async function getAuthHeaders(): Promise<Record<string, string>> {
@@ -142,8 +167,11 @@ export async function saveAdminSepayConfig(payload: {
   authType: SepayAuthType;
   apiKey?: string;
   hmacSecret?: string;
+  oauthClientId?: string;
+  oauthClientSecret?: string;
   clearApiKey?: boolean;
   clearHmacSecret?: boolean;
+  clearOauthClientSecret?: boolean;
   packages: VipPackageConfig[];
 }): Promise<SepayAdminConfig> {
   const headers = await getAuthHeaders();
@@ -168,7 +196,6 @@ export async function createAdminCustomPaymentOrder(payload: {
   description?: string;
   adminNote?: string;
   orderCode?: string;
-  fundId?: string;
 }): Promise<PaymentOrder> {
   const headers = await getAuthHeaders();
   const resp = await fetch('/api/sepay/admin-orders', {
@@ -289,52 +316,17 @@ export async function adminMarkOrderPaid(orderCode: string, adminNote?: string):
   return data.order;
 }
 
-export async function fetchAdminFunds(): Promise<DonationFund[]> {
+export async function runAdminSepaySandboxSuccess(orderCode: string): Promise<{
+  ok: true;
+  sandbox: true;
+  order: PaymentOrder;
+  vipStatus: VipStatusInfo;
+}> {
   const headers = await getAuthHeaders();
-  const resp = await fetch('/api/sepay/admin-funds', {
-    method: 'GET',
-    headers,
-    cache: 'no-store',
-  });
-  const data = await parseJsonResponse<{ ok: true; funds: DonationFund[] }>(resp);
-  return data.funds || [];
-}
-
-export async function saveAdminFund(payload: Partial<DonationFund>): Promise<DonationFund> {
-  const headers = await getAuthHeaders();
-  const resp = await fetch('/api/sepay/admin-funds', {
+  const resp = await fetch('/api/sepay/demo-simulate', {
     method: 'POST',
     headers,
-    body: JSON.stringify(payload),
+    body: JSON.stringify({ orderCode }),
   });
-  const data = await parseJsonResponse<{ ok: true; fund: DonationFund }>(resp);
-  return data.fund;
+  return parseJsonResponse(resp);
 }
-
-export async function deleteAdminFund(id: string): Promise<string> {
-  const headers = await getAuthHeaders();
-  const resp = await fetch(`/api/sepay/admin-funds?id=${encodeURIComponent(id)}`, {
-    method: 'DELETE',
-    headers,
-  });
-  const data = await parseJsonResponse<{ ok: true; deletedId: string }>(resp);
-  return data.deletedId;
-}
-
-export async function addFundExpense(payload: {
-  fundId: string;
-  purpose: string;
-  amountVnd: number;
-  expenseDate: string;
-  notes?: string;
-}): Promise<DonationFund> {
-  const headers = await getAuthHeaders();
-  const resp = await fetch('/api/sepay/admin-funds/expense', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(payload),
-  });
-  const data = await parseJsonResponse<{ ok: true; fund: DonationFund }>(resp);
-  return data.fund;
-}
-

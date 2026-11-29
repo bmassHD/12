@@ -32,6 +32,7 @@ import { BhxhLookupView } from './components/views/BhxhLookupView';
 import { AppsLauncherView } from './components/views/AppsLauncherView';
 import { OfflineEmergencyView } from './components/views/OfflineEmergencyView';
 import { VipPremiumView } from './components/views/VipPremiumView';
+import { VerifiedMemberPortal } from './components/views/VerifiedMemberPortal';
 import { NotFoundView } from './components/views/NotFoundView';
 import { ShieldAlert, LogIn, Wrench, EyeOff, Phone, ArrowLeft, Building2, MapPin, UserCheck, FolderGit2, RefreshCw, Ban, MonitorSmartphone, Clock, LogOut, Lock } from 'lucide-react';
 import { evaluateAccessRestriction, detectClientEnvironment } from './utils/deviceAccessDetector';
@@ -110,6 +111,7 @@ const VIEW_TO_HASH: Record<string, string> = {
   feedback_tracking: 'phan-anh',
   admin: 'quan-tri',
   vip_premium: 'xac-minh-tai-khoan',
+  verified_portal: 'khong-gian-verified',
   account: 'tai-khoan',
   account_devices: 'tai-khoan/thiet-bi',
   offline_emergency: 'ngoai-tuyen',
@@ -132,6 +134,9 @@ const HASH_TO_VIEW: Record<string, string> = {
   'xac-minh': 'vip_premium',
   vip: 'vip_premium',
   sepay: 'vip_premium',
+  verified: 'verified_portal',
+  'dac-quyen-verified': 'verified_portal',
+  'khong-gian-verified': 'verified_portal',
   'gop-y-tra-cuu': 'feedback_tracking',
   'tra-cuu': 'feedback_tracking',
   'gop-y': 'feedback_tracking',
@@ -1055,6 +1060,13 @@ function MainApp() {
   const isStandaloneAdminMode =
     currentView === 'admin' && isAdmin && !requiresTwoFactorVerification && !isBanned && !blockedByAccessRestriction;
 
+  const isStandaloneVerifiedMode =
+    (currentView === 'vip_premium' || currentView === 'verified_portal') &&
+    Boolean(userProfile?.isVip) &&
+    !requiresTwoFactorVerification &&
+    !isBanned &&
+    !blockedByAccessRestriction;
+
   const globalModalsAndOverlays = (
     <>
       {/* Layer 1: First-session solid white splash overlay (once per session) */}
@@ -1118,6 +1130,16 @@ function MainApp() {
             onExitAdmin={() => setCurrentView('portal')}
           />
         </AdminShell>
+      ) : isStandaloneVerifiedMode ? (
+        <>
+          {globalModalsAndOverlays}
+          <VerifiedMemberPortal
+            settings={settings}
+            onExitToPortal={() => setCurrentView('portal')}
+            onNavigate={setCurrentView}
+            standalone
+          />
+        </>
       ) : (
         <AppShell
           currentView={currentView}
@@ -1949,10 +1971,12 @@ function MainApp() {
             )
           )}
 
-          {currentView === 'vip_premium' && (
+          {(currentView === 'vip_premium' || currentView === 'verified_portal') && (
             <VipPremiumView
               settings={settings}
               onOpenAuthModal={() => setIsAuthModalOpen(true)}
+              onNavigate={setCurrentView}
+              onExitToPortal={() => setCurrentView('portal')}
             />
           )}
 

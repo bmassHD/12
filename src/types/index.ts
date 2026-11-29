@@ -1081,6 +1081,7 @@ export interface SystemSettings {
   accessControl?: AccessControlConfig;
   rolePermissions?: RolePermissionsConfig;
   sidebarColors?: SidebarColorsConfig;
+  navLabelConfig?: NavLabelConfig;
   authProvidersConfig?: Record<string, any>;
   bhxhApi?: BhxhApiPublicConfig;
   aiAutomation?: {
@@ -1370,6 +1371,19 @@ export interface SidebarColorsConfig {
   updatedAt?: string;
 }
 
+export interface NavLabelOverride {
+  label?: string;
+  badge?: string;
+}
+
+export interface NavLabelConfig {
+  publicGroups?: Record<string, NavLabelOverride>;
+  publicTabs?: Record<string, NavLabelOverride>;
+  adminGroups?: Record<string, NavLabelOverride>;
+  adminTabs?: Record<string, NavLabelOverride>;
+  updatedAt?: string;
+}
+
 export type AuthProviderId =
   | 'email_password'
   | 'phone'
@@ -1396,9 +1410,9 @@ export function getAccountTypeForRole(role: RoleType): AccountType {
   return role || 'user';
 }
 
-export type SepayAuthType = 'api_key' | 'hmac_sha256' | 'none';
+export type SepayAuthType = 'api_key' | 'hmac_sha256' | 'oauth2' | 'none';
 
-export type SepayBankTemplate = 'compact' | 'compact2' | 'qr_only' | 'print';
+export type SepayBankTemplate = 'compact' | 'qronly' | 'default' | 'standee';
 
 export interface VipPackageConfig {
   id: string;
@@ -1426,6 +1440,7 @@ export interface SepayPublicConfig {
   webhookUrl: string;
   qrTemplate?: SepayBankTemplate;
   packages: VipPackageConfig[];
+  verifiedUids?: string[];
   updatedAt?: string;
 }
 
@@ -1435,6 +1450,9 @@ export interface SepayAdminConfig extends SepayPublicConfig {
   apiKeyMasked?: string;
   hasHmacSecret?: boolean;
   hmacSecretMasked?: string;
+  oauthClientId?: string;
+  hasOauthClientSecret?: boolean;
+  oauthClientSecretMasked?: string;
 }
 
 export type SepayOrderStatus = 'pending' | 'paid' | 'underpaid' | 'cancelled';
@@ -1460,7 +1478,6 @@ export interface PaymentOrder {
   paidAmountVnd?: number;
   paidAt?: string;
   adminNote?: string;
-  fundId?: string;
   qrUrl?: string;
   createdAt: string;
   updatedAt: string;
@@ -1500,32 +1517,3 @@ export interface VipStatusInfo {
   vipOrderCode?: string;
   source?: 'sepay' | 'admin' | 'none';
 }
-
-export interface FundExpense {
-  id: string;
-  fundId: string;
-  purpose: string;
-  amountVnd: number;
-  expenseDate: string;
-  notes?: string;
-  createdBy: string;
-  createdAt: string;
-}
-
-export interface DonationFund {
-  id: string;
-  name: string;
-  description: string;
-  targetAmountVnd: number;
-  usePresetSepayConfig: boolean;
-  bankCode?: string;
-  bankName?: string;
-  accountNumber?: string;
-  accountHolder?: string;
-  orderPrefix?: string;
-  expenses: FundExpense[];
-  createdAt: string;
-  updatedAt: string;
-}
-
-

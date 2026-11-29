@@ -44,22 +44,20 @@ import {
 } from './src/server/biometricAuthService';
 import {
   adminMarkOrderPaid,
-  addFundExpense,
   checkAdminOrderPayment,
   createAdminCustomOrder,
   createUserPaymentOrder,
-  deleteAdminFund,
   deleteAdminOrder,
   deleteAdminWebhookLog,
   deleteUserOrder,
-  getAdminFundsState,
   getAdminSepayState,
+  getConfiguredWebhookPaths,
   getPublicSepayConfig,
   getUserOrderStatus,
   getUserVipStatus,
+  handleSepayOAuthToken,
   listUserOrders,
   processSepayWebhook,
-  saveAdminFund,
   saveAdminSepayConfig,
   simulateSepayDemoPayment,
   testAdminWebhookEndpoint,
@@ -150,6 +148,15 @@ async function startServer() {
   app.use(
     express.json({
       limit: '10mb',
+      verify: (req: any, _res, buf) => {
+        req.rawBody = buf;
+      },
+    })
+  );
+  app.use(
+    express.urlencoded({
+      extended: true,
+      limit: '2mb',
       verify: (req: any, _res, buf) => {
         req.rawBody = buf;
       },
@@ -1542,8 +1549,8 @@ Hãy trích xuất các thông tin văn bản y tế hành chính dưới dạng
   // Safe image proxy for external cover URLs, Drive links, and CORS-clean canvas cropping
   app.get('/api/image-proxy', async (req, res) => {
     try {
-      const { default: imageProxyHandler } = await import('./api/image-proxy');
-      return imageProxyHandler(req, res);
+      const { handleImageProxy } = await import('./src/server/toolsHandlers');
+      return handleImageProxy(req, res);
     } catch (err: any) {
       return res.status(500).json({
         error: err?.message || 'Lỗi máy chủ proxy hình ảnh',
@@ -2042,8 +2049,8 @@ Hãy trích xuất các thông tin văn bản y tế hành chính dưới dạng
   // Reverse-geocode GPS coordinates to Vietnam address parts for epidemic case mapping
   app.all('/api/maps/reverse-geocode', async (req, res) => {
     try {
-      const { default: reverseGeocodeHandler } = await import('./api/maps/reverse-geocode');
-      return reverseGeocodeHandler(req, res);
+      const { handleMapsReverseGeocode } = await import('./src/server/mapsHandlers');
+      return handleMapsReverseGeocode(req, res);
     } catch (err: any) {
       return res.status(500).json({
         ok: false,
@@ -2055,8 +2062,8 @@ Hãy trích xuất các thông tin văn bản y tế hành chính dưới dạng
   // Resolve Facebook post/share URLs and extract public OpenGraph text & images
   app.post('/api/facebook-preview', async (req, res) => {
     try {
-      const { default: facebookPreviewHandler } = await import('./api/facebook-preview');
-      return facebookPreviewHandler(req, res);
+      const { handleFacebookPreview } = await import('./src/server/toolsHandlers');
+      return handleFacebookPreview(req, res);
     } catch (err: any) {
       return res.status(200).json({
         success: true,
@@ -2088,8 +2095,8 @@ Hãy trích xuất các thông tin văn bản y tế hành chính dưới dạng
   // Extract app icon/logo & title from target URL HTML for Admin App Launcher setup
   app.all('/api/app-metadata', async (req, res) => {
     try {
-      const { default: appMetadataHandler } = await import('./api/app-metadata');
-      return appMetadataHandler(req, res);
+      const { handleAppMetadata } = await import('./src/server/toolsHandlers');
+      return handleAppMetadata(req, res);
     } catch (err: any) {
       return res.status(500).json({
         ok: false,
@@ -2303,14 +2310,15 @@ Hãy trích xuất các thông tin văn bản y tế hành chính dưới dạng
     }
   });
 
-  // SePay Webhook Endpoints (Primary URL: https://tyt.slhd.id.vn/hooks/sepay-payment)
+  // SePay Webhook Endpoints (Dynamic: matches Admin-configured webhookUrl path + built-in /hooks/sepay-payment)
   const handleSepayWebhookHttp = (req: express.Request, res: express.Response) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     if (req.method === 'GET') {
       return res.status(200).json({
         success: true,
         service: 'SePay Payment Webhook Endpoint',
-        webhookUrl: 'https://tyt.slhd.id.vn/hooks/sepay-payment',
+        webhookUrl: getPublicSepayConfig().webhookUrl,
+        configuredPaths: getConfiguredWebhookPaths(),
         status: 'ready',
       });
     }
@@ -2331,8 +2339,27 @@ Hãy trích xuất các thông tin văn bản y tế hành chính dưới dạng
     }
   };
 
-  app.all('/hooks/sepay-payment', handleSepayWebhookHttp);
-  app.all('/api/hooks/sepay-payment', handleSepayWebhookHttp);
+  app.use((req, res, next) => {
+    const reqPath = (req.path || '/').replace(/\/+$/, '') || '/';
+    const configuredPaths = getConfiguredWebhookPaths();
+    if (configuredPaths.includes(reqPath)) {
+      return handleSepayWebhookHttp(req, res);
+    }
+    return next();
+  });
+
+  app.post(['/oauth/token', '/api/sepay/oauth-token'], (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    try {
+      const result = handleSepayOAuthToken(req);
+      return res.status(result.statusCode).json(result.body);
+    } catch (err: any) {
+      return res.status(500).json({
+        error: 'server_error',
+        error_description: err?.message || 'Lỗi cấp phát Token OAuth 2.0.',
+      });
+    }
+  });
 
   const sendSepayError = (res: express.Response, err: any) => {
     const msg = err?.message || 'Lỗi xử lý yêu cầu SePay.';
@@ -2539,42 +2566,6 @@ Hãy trích xuất các thông tin văn bản y tế hành chính dưới dạng
     res.setHeader('Cache-Control', 'no-store');
     try {
       return res.json(await adminMarkOrderPaid(req));
-    } catch (err) {
-      return sendSepayError(res, err);
-    }
-  });
-
-  app.get('/api/sepay/admin-funds', async (req, res) => {
-    res.setHeader('Cache-Control', 'no-store');
-    try {
-      return res.json(await getAdminFundsState(req));
-    } catch (err) {
-      return sendSepayError(res, err);
-    }
-  });
-
-  app.post('/api/sepay/admin-funds', async (req, res) => {
-    res.setHeader('Cache-Control', 'no-store');
-    try {
-      return res.json(await saveAdminFund(req));
-    } catch (err) {
-      return sendSepayError(res, err);
-    }
-  });
-
-  app.delete('/api/sepay/admin-funds', async (req, res) => {
-    res.setHeader('Cache-Control', 'no-store');
-    try {
-      return res.json(await deleteAdminFund(req));
-    } catch (err) {
-      return sendSepayError(res, err);
-    }
-  });
-
-  app.post('/api/sepay/admin-funds/expense', async (req, res) => {
-    res.setHeader('Cache-Control', 'no-store');
-    try {
-      return res.json(await addFundExpense(req));
     } catch (err) {
       return sendSepayError(res, err);
     }

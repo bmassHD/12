@@ -12,11 +12,47 @@
   },
   "rewrites": [
     {
-      "source": "/hooks/sepay-payment",
-      "destination": "/api/hooks/sepay-payment"
+      "source": "/hooks/:path*",
+      "destination": "/api/sepay/webhook-hook"
     },
     {
-      "source": "/((?!api/|hooks/).*)",
+      "source": "/api/hooks/:path*",
+      "destination": "/api/sepay/webhook-hook"
+    },
+    {
+      "source": "/webhooks/:path*",
+      "destination": "/api/sepay/webhook-hook"
+    },
+    {
+      "source": "/oauth/token",
+      "destination": "/api/sepay/oauth-token"
+    },
+    {
+      "source": "/api/health-news-rss",
+      "destination": "/api/tools/health-news-rss"
+    },
+    {
+      "source": "/api/diagnostics",
+      "destination": "/api/tools/diagnostics"
+    },
+    {
+      "source": "/api/image-proxy",
+      "destination": "/api/tools/image-proxy"
+    },
+    {
+      "source": "/api/file-proxy",
+      "destination": "/api/tools/file-proxy"
+    },
+    {
+      "source": "/api/facebook-preview",
+      "destination": "/api/tools/facebook-preview"
+    },
+    {
+      "source": "/api/app-metadata",
+      "destination": "/api/tools/app-metadata"
+    },
+    {
+      "source": "/((?!api/|hooks/|webhooks/|oauth/).*)",
       "destination": "/index.html"
     }
   ],

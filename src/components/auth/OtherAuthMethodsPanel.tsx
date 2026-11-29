@@ -52,7 +52,7 @@ export const AuthProviderIcon: React.FC<{
           src="https://static.xx.fbcdn.net/rsrc.php/yH/r/a0cO3e6g_yJ.webp"
           alt="Facebook"
           referrerPolicy="no-referrer"
-          className="w-5 h-5 rounded-md object-contain bg-white p-0.5 shrink-0"
+          className={`${className === 'w-4 h-4' ? 'w-5 h-5' : className} rounded-md object-contain bg-white p-0.5 shrink-0`}
         />
       );
 
@@ -61,7 +61,7 @@ export const AuthProviderIcon: React.FC<{
         <img
           src="/zalo.png"
           alt="Zalo"
-          className="w-5 h-5 rounded-md bg-white p-0.5 object-contain shrink-0"
+          className={`${className === 'w-4 h-4' ? 'w-5 h-5' : className} rounded-md bg-white p-0.5 object-contain shrink-0`}
         />
       );
 
@@ -116,7 +116,9 @@ export const AuthProviderIcon: React.FC<{
 
     case 'yahoo':
       return (
-        <span className="w-5 h-5 rounded-md bg-[#6001D2] text-white font-extrabold text-[10px] flex items-center justify-center shrink-0">
+        <span
+          className={`${className === 'w-4 h-4' ? 'w-5 h-5 text-[10px]' : `${className} text-[8px]`} rounded-md bg-[#6001D2] text-white font-extrabold flex items-center justify-center shrink-0`}
+        >
           Y!
         </span>
       );
@@ -174,6 +176,8 @@ export const OtherAuthMethodsPanel: React.FC<OtherAuthMethodsPanelProps> = ({
   const qrItem = visibleItems.find((i) => i.id === 'qr');
   const gridItems = visibleItems.filter((i) => i.id !== 'qr');
   const isMedium = size === 'md';
+  const previewIcons = visibleItems.slice(0, 3);
+  const extraMethodsCount = Math.max(0, visibleItems.length - 3);
 
   const getButtonStyle = (item: AuthProviderCatalogItem, status: AuthProviderStatus) => {
     if (status === 'maintenance') {
@@ -196,16 +200,43 @@ export const OtherAuthMethodsPanel: React.FC<OtherAuthMethodsPanelProps> = ({
         type="button"
         onClick={onToggleExpand}
         aria-expanded={expanded}
-        className={`w-full ${
+        className={`relative w-full ${
           isMedium ? 'min-h-[46px] rounded-2xl text-sm' : 'min-h-[44px] rounded-xl text-xs'
-        } py-2.5 px-4 border border-slate-200 dark:border-slate-700 bg-slate-50/90 dark:bg-slate-800/80 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 font-semibold transition flex items-center justify-between gap-2 cursor-pointer`}
+        } py-2.5 px-10 border border-slate-200 dark:border-slate-700 bg-slate-50/90 dark:bg-slate-800/80 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 font-semibold transition flex items-center justify-center cursor-pointer`}
       >
-        <span className="flex items-center gap-2">
+        <span className="inline-flex items-center justify-center gap-2.5 min-w-0 max-w-full">
           <KeyRound className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-          <span>Đăng nhập bằng phương thức khác</span>
+          <span className="truncate text-center">Đăng nhập bằng phương thức khác</span>
+          {previewIcons.length > 0 && (
+            <span className="inline-flex items-center -space-x-2 shrink-0" aria-hidden="true">
+              {previewIcons.map((item, idx) => (
+                <span
+                  key={item.id}
+                  style={{ zIndex: 10 + idx }}
+                  className="w-6 h-6 rounded-full ring-2 ring-white dark:ring-slate-900 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center overflow-hidden shadow-2xs"
+                  title={item.label}
+                >
+                  <AuthProviderIcon
+                    providerId={item.id}
+                    className={
+                      item.id === 'facebook' || item.id === 'zalo' ? 'w-4 h-4' : 'w-3.5 h-3.5'
+                    }
+                  />
+                </span>
+              ))}
+              {extraMethodsCount > 0 && (
+                <span
+                  style={{ zIndex: 14 }}
+                  className="w-6 h-6 rounded-full ring-2 ring-white dark:ring-slate-900 bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-100 text-[10px] font-extrabold tabular-nums flex items-center justify-center shadow-2xs"
+                >
+                  +{extraMethodsCount}
+                </span>
+              )}
+            </span>
+          )}
         </span>
         <ChevronDown
-          className={`w-4 h-4 text-slate-400 transition-transform duration-200 shrink-0 ${
+          className={`w-4 h-4 text-slate-400 transition-transform duration-200 shrink-0 absolute right-3.5 ${
             expanded ? 'rotate-180' : ''
           }`}
         />

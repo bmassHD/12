@@ -99,21 +99,30 @@ function escapeIcsText(value: string): string {
 function buildDescription(item: VaccinationScheduleItem, stationName?: string): string {
   const secondaryText =
     item.secondaryLocations && item.secondaryLocations.length > 0
-      ? item.secondaryLocations.filter(s => s && s.trim()).join('; ')
+      ? item.secondaryLocations
+          .filter(s => s && s.trim() && s.trim() !== item.location?.trim())
+          .join('; ')
       : '';
   const timeText =
     item.timeRange?.trim() ||
-    (item.startTime && item.endTime ? `${item.startTime} - ${item.endTime}` : '07:00 - 11:00');
+    (item.startTime && item.endTime ? `${item.startTime} - ${item.endTime}` : '07:30 - 11:30');
   const lines = [
     stationName ? `Đơn vị tổ chức: ${stationName}` : '',
     `Thời gian: ${formatVaccinationDateRange(item)} (${timeText})`,
-    `Điểm tiêm chính: ${item.location}`,
-    secondaryText ? `Điểm tiêm phụ: ${secondaryText}` : '',
+    `Địa điểm tiêm: ${item.location}`,
+    secondaryText ? `Điểm tiêm liên kết khác: ${secondaryText}` : '',
     `Đối tượng tiêm: ${item.targetAudience}`,
     `Danh mục vắc xin: ${item.vaccines}`,
     item.notes ? `Lưu ý: ${item.notes}` : '',
   ].filter(Boolean);
   return lines.join('\n');
+}
+
+export function buildVaccinationEventSummaryText(
+  item: VaccinationScheduleItem,
+  stationName?: string
+): string {
+  return `[SỰ KIỆN LỊCH TIÊM CHỦNG]\n${item.title}\n${buildDescription(item, stationName)}`;
 }
 
 export function buildVaccinationIcsContent(
@@ -231,4 +240,28 @@ export function buildGoogleCalendarUrl(
   }
 
   return `https://calendar.google.com/calendar/render?${params.toString()}`;
+}
+
+export function buildOutlookCalendarUrl(
+  item: VaccinationScheduleItem,
+  stationName?: string
+): string {
+  const startDate = item.date || new Date().toISOString().split('T')[0];
+  const endDate = item.endDate && item.endDate >= startDate ? item.endDate : startDate;
+  const times = parseScheduleTimes(item);
+
+  const startIso = `${startDate}T${pad2(times.startHour)}:${pad2(times.startMinute)}:00+07:00`;
+  const endIso = `${endDate}T${pad2(times.endHour)}:${pad2(times.endMinute)}:00+07:00`;
+
+  const params = new URLSearchParams({
+    path: '/calendar/action/compose',
+    rru: 'addevent',
+    subject: item.title,
+    startdt: startIso,
+    enddt: endIso,
+    location: item.location,
+    body: buildDescription(item, stationName),
+  });
+
+  return `https://outlook.live.com/calendar/0/deeplink/compose?${params.toString()}`;
 }

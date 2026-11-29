@@ -462,6 +462,7 @@
         "hiddenTabs": { "type": "array", "description": "Sidebar tab IDs hidden from public visitors" },
         "tabMaintenance": { "type": "object", "description": "Per-tab maintenance toggle map" },
         "sidebarColors": { "type": "object", "description": "Independent public and admin sidebar group color toggles" },
+        "navLabelConfig": { "type": "object", "description": "Admin-configured custom display labels and badges for major groups and sub-tabs across portal and admin sidebars" },
         "authProvidersConfig": { "type": "object", "description": "Per-provider enable, disable, or maintenance status configuration" },
         "editorialBoard": { "type": "string", "maxLength": 256 },
         "responsiblePerson": { "type": "string", "maxLength": 256 },

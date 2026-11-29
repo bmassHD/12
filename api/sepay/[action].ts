@@ -1,26 +1,90 @@
 import {
-  addFundExpense,
   adminMarkOrderPaid,
   checkAdminOrderPayment,
   createAdminCustomOrder,
   createUserPaymentOrder,
-  deleteAdminFund,
   deleteAdminOrder,
   deleteAdminWebhookLog,
   deleteUserOrder,
-  getAdminFundsState,
   getAdminSepayState,
+  getConfiguredWebhookPaths,
   getPublicSepayConfig,
   getUserOrderStatus,
   getUserVipStatus,
+  handleSepayOAuthToken,
   listUserOrders,
-  saveAdminFund,
+  processSepayWebhook,
   saveAdminSepayConfig,
   simulateSepayDemoPayment,
   testAdminWebhookEndpoint,
   updateAdminOrder,
   updateAdminUserVip,
 } from '../../src/server/sepayService';
+
+export const config = {
+  api: {
+    bodyParser: false,
+  },
+};
+
+async function readRawRequestBody(req: any): Promise<void> {
+  if (req.rawBody !== undefined && req.body !== undefined) return;
+
+  if (req.body !== undefined) {
+    if (Buffer.isBuffer(req.body)) {
+      req.rawBody = req.body;
+      const str = req.body.toString('utf8');
+      try {
+        req.body = str.trim() ? JSON.parse(str) : {};
+      } catch {
+        req.body = str;
+      }
+    } else if (typeof req.body === 'string') {
+      req.rawBody = Buffer.from(req.body, 'utf8');
+    }
+    return;
+  }
+
+  const method = String(req.method || 'GET').toUpperCase();
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') {
+    return;
+  }
+
+  const chunks: Buffer[] = [];
+  await new Promise<void>((resolve, reject) => {
+    req.on('data', (chunk: Buffer | string) => {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    });
+    req.on('end', () => resolve());
+    req.on('error', (err: any) => reject(err));
+  });
+
+  const buf = Buffer.concat(chunks);
+  req.rawBody = buf;
+  const rawStr = buf.toString('utf8');
+  const contentType = String(req.headers?.['content-type'] || '').toLowerCase();
+
+  if (!rawStr.trim()) {
+    req.body = {};
+    return;
+  }
+
+  if (contentType.includes('application/x-www-form-urlencoded')) {
+    const params = new URLSearchParams(rawStr);
+    const parsed: Record<string, string> = {};
+    params.forEach((v, k) => {
+      parsed[k] = v;
+    });
+    req.body = parsed;
+    return;
+  }
+
+  try {
+    req.body = JSON.parse(rawStr);
+  } catch {
+    req.body = rawStr;
+  }
+}
 
 function resolveAction(req: any): string {
   const raw = req.query?.action;
@@ -49,6 +113,8 @@ export default async function handler(req: any, res: any) {
   const action = resolveAction(req);
 
   try {
+    await readRawRequestBody(req);
+
     if (action === 'public-config' && req.method === 'GET') {
       return res.status(200).json({ ok: true, config: getPublicSepayConfig() });
     }
@@ -122,19 +188,28 @@ export default async function handler(req: any, res: any) {
     if (action === 'admin-order-mark-paid' && req.method === 'POST') {
       return res.status(200).json(await adminMarkOrderPaid(req));
     }
-    if (action === 'admin-funds') {
+    if (action === 'webhook-hook') {
       if (req.method === 'GET') {
-        return res.status(200).json(await getAdminFundsState(req));
+        return res.status(200).json({
+          success: true,
+          service: 'SePay Payment Webhook Endpoint',
+          webhookUrl: getPublicSepayConfig().webhookUrl,
+          configuredPaths: getConfiguredWebhookPaths(),
+          status: 'ready',
+        });
       }
-      if (req.method === 'POST') {
-        return res.status(200).json(await saveAdminFund(req));
+      if (req.method !== 'POST') {
+        return res.status(405).json({ success: false, message: 'Method Not Allowed' });
       }
-      if (req.method === 'DELETE') {
-        return res.status(200).json(await deleteAdminFund(req));
-      }
+      const result = processSepayWebhook(req);
+      return res.status(result.statusCode).json(result.body);
     }
-    if (action === 'admin-funds/expense' && req.method === 'POST') {
-      return res.status(200).json(await addFundExpense(req));
+    if (action === 'oauth-token') {
+      if (req.method !== 'POST') {
+        return res.status(405).json({ error: 'invalid_request', error_description: 'Method Not Allowed' });
+      }
+      const result = handleSepayOAuthToken(req);
+      return res.status(result.statusCode).json(result.body);
     }
     return res.status(404).json({ ok: false, error: 'Endpoint SePay không tồn tại.' });
   } catch (err: any) {

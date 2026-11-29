@@ -2127,7 +2127,7 @@ export const AccountDeviceView: React.FC<AccountDeviceViewProps> = ({
             <div className="mt-4 pt-3.5 border-t border-white/15 grid grid-cols-2 sm:grid-cols-3 gap-2.5">
               <button
                 type="button"
-                onClick={() => setCurrentView('vip_premium')}
+                onClick={() => setCurrentView(userProfile?.isVip ? 'verified_portal' : 'vip_premium')}
                 className={`min-h-[42px] px-3 py-2 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap shadow-xs ${
                   userProfile?.isVip
                     ? 'bg-sky-400 hover:bg-sky-300 text-slate-950'
@@ -2135,7 +2135,7 @@ export const AccountDeviceView: React.FC<AccountDeviceViewProps> = ({
                 }`}
               >
                 <BadgeCheck className="w-4 h-4 shrink-0" />
-                <span>{userProfile?.isVip ? 'Tài khoản Verified' : 'Mua Verify (SePay)'}</span>
+                <span>{userProfile?.isVip ? 'Site Verified & Quyền lợi' : 'Mua Verify (SePay)'}</span>
               </button>
               {isAdmin ? (
                 <button

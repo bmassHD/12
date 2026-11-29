@@ -20,6 +20,10 @@ import {
   ChevronDown,
   ChevronUp,
   Compass,
+  Check,
+  Copy,
+  Download,
+  X,
 } from 'lucide-react';
 import { MapLocation, SystemSettings, VaccinationScheduleItem } from '../../types';
 import {
@@ -28,7 +32,12 @@ import {
   sortLocationsPrimaryFirst,
   resolveVaccinationLifecycle,
 } from '../../services/firebaseService';
-import { downloadVaccinationIcs } from '../../utils/calendarUtils';
+import {
+  buildGoogleCalendarUrl,
+  buildOutlookCalendarUrl,
+  buildVaccinationEventSummaryText,
+  downloadVaccinationIcs,
+} from '../../utils/calendarUtils';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { RevealOnScroll } from '../common/RevealOnScroll';
@@ -135,6 +144,11 @@ export const VaccinationView: React.FC<VaccinationViewProps> = ({
   const [onlySitesWithSchedules, setOnlySitesWithSchedules] = useState(false);
   const [expandedSites, setExpandedSites] = useState<Record<string, boolean>>({});
   const [expandedSchedules, setExpandedSchedules] = useState<Record<string, boolean>>({});
+  const [calendarModalTarget, setCalendarModalTarget] = useState<{
+    item: VaccinationScheduleItem;
+    locationName: string;
+  } | null>(null);
+  const [copiedCalendarDetails, setCopiedCalendarDetails] = useState(false);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const autoRequestedGeoRef = React.useRef(false);
 
@@ -142,6 +156,17 @@ export const VaccinationView: React.FC<VaccinationViewProps> = ({
     const timer = window.setInterval(() => setNowMs(Date.now()), 1_000);
     return () => window.clearInterval(timer);
   }, []);
+
+  useEffect(() => {
+    if (!calendarModalTarget) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setCalendarModalTarget(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [calendarModalTarget]);
 
   useEffect(() => {
     if (userCoords || autoRequestedGeoRef.current) return;
@@ -380,13 +405,38 @@ export const VaccinationView: React.FC<VaccinationViewProps> = ({
     return unifiedSites.filter(entry => entry.schedules.length > 0);
   }, [unifiedSites, onlySitesWithSchedules]);
 
+  const resolvedStationName =
+    settings.stationName && !settings.stationName.includes('Chưa cấu hình')
+      ? settings.stationName
+      : 'Trạm Y Tế';
+
+  const handleOpenCalendarModal = (item: VaccinationScheduleItem, locationName: string) => {
+    const resolvedLocation = locationName?.trim() || item.location || resolvedStationName;
+    setCopiedCalendarDetails(false);
+    setCalendarModalTarget({
+      item: { ...item, location: resolvedLocation },
+      locationName: resolvedLocation,
+    });
+  };
+
   const handleDownloadCalendar = (item: VaccinationScheduleItem) => {
-    downloadVaccinationIcs(item, settings.stationName);
+    downloadVaccinationIcs(item, resolvedStationName);
     showToast(
       'success',
       'Đã tải tệp lịch (.ics)',
       'Mở tệp vừa tải để lưu lịch vào ứng dụng Lịch trên thiết bị.'
     );
+  };
+
+  const handleCopyCalendarDetails = async (item: VaccinationScheduleItem) => {
+    const summaryText = buildVaccinationEventSummaryText(item, resolvedStationName);
+    try {
+      await navigator.clipboard.writeText(summaryText);
+      setCopiedCalendarDetails(true);
+      showToast('success', 'Đã sao chép chi tiết sự kiện', 'Bạn có thể dán vào ứng dụng ghi chú hoặc lịch bất kỳ.');
+    } catch {
+      showToast('info', 'Không thể sao chép tự động', 'Vui lòng chọn thêm trực tiếp qua Google Calendar, Outlook hoặc tệp .ics.');
+    }
   };
 
   const handleShareSchedule = async (item: VaccinationScheduleItem, locationName: string) => {
@@ -899,9 +949,9 @@ export const VaccinationView: React.FC<VaccinationViewProps> = ({
                                 <div className="flex items-center gap-1.5">
                                   <button
                                     type="button"
-                                    onClick={() => handleDownloadCalendar(item)}
-                                    className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 text-[11px] font-semibold transition inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
-                                    title="Lưu tệp lịch (.ics)"
+                                    onClick={() => handleOpenCalendarModal(item, card.displayLocation)}
+                                    className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 text-[11px] font-semibold transition inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                                    title="Thêm sự kiện cho ứng dụng lịch"
                                   >
                                     <CalendarPlus className="w-3 h-3 shrink-0" />
                                     <span>Lưu lịch</span>
@@ -1015,6 +1065,146 @@ export const VaccinationView: React.FC<VaccinationViewProps> = ({
           </div>
         </div>
       </RevealOnScroll>
+
+      {/* Add Event to Calendar App Modal */}
+      {calendarModalTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/65 backdrop-blur-sm animate-in fade-in duration-150"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="vaccination-calendar-modal-title"
+          onClick={e => {
+            if (e.target === e.currentTarget) {
+              setCalendarModalTarget(null);
+            }
+          }}
+        >
+          <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-2xl w-full max-w-lg p-5 sm:p-6 space-y-4">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-3.5">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-10 h-10 rounded-2xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 flex items-center justify-center text-emerald-700 dark:text-emerald-400 shrink-0">
+                  <CalendarPlus className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <h3
+                    id="vaccination-calendar-modal-title"
+                    className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white leading-snug"
+                  >
+                    Thêm sự kiện cho ứng dụng lịch
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Chọn ứng dụng lịch bạn muốn lưu nhắc hẹn tiêm chủng
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCalendarModalTarget(null)}
+                aria-label="Đóng hộp thoại"
+                className="min-h-[40px] min-w-[40px] rounded-xl inline-flex items-center justify-center text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer shrink-0"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Selected Schedule Summary */}
+            <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/70 space-y-2 text-xs">
+              <div className="text-sm font-extrabold text-slate-900 dark:text-white leading-snug">
+                {calendarModalTarget.item.title}
+              </div>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-slate-700 dark:text-slate-300 tabular-nums">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-700 dark:text-emerald-400">
+                  <Calendar className="w-3.5 h-3.5 shrink-0" />
+                  <span>{formatVaccinationDateRange(calendarModalTarget.item)}</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <Clock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  <span>
+                    {calendarModalTarget.item.startTime && calendarModalTarget.item.endTime
+                      ? `${calendarModalTarget.item.startTime} - ${calendarModalTarget.item.endTime}`
+                      : calendarModalTarget.item.timeRange || '07:30 - 11:30'}
+                  </span>
+                </span>
+              </div>
+              <div className="flex items-start gap-1.5 text-slate-600 dark:text-slate-300">
+                <MapPin className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                <span className="font-medium">{calendarModalTarget.locationName}</span>
+              </div>
+              {calendarModalTarget.item.vaccines && (
+                <div className="flex items-start gap-1.5 text-slate-600 dark:text-slate-300">
+                  <Syringe className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
+                  <span>{calendarModalTarget.item.vaccines}</span>
+                </div>
+              )}
+            </div>
+
+            {/* Calendar App Actions */}
+            <div className="space-y-2.5">
+              <a
+                href={buildGoogleCalendarUrl(calendarModalTarget.item, resolvedStationName)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full min-h-[46px] px-4 py-2.5 rounded-2xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs sm:text-sm font-bold flex items-center justify-between gap-3 transition shadow-xs"
+              >
+                <span className="inline-flex items-center gap-2.5 min-w-0">
+                  <Calendar className="w-4 h-4 shrink-0" />
+                  <span className="truncate">Thêm vào Google Calendar</span>
+                </span>
+                <ExternalLink className="w-4 h-4 shrink-0 opacity-85" />
+              </a>
+
+              <a
+                href={buildOutlookCalendarUrl(calendarModalTarget.item, resolvedStationName)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full min-h-[46px] px-4 py-2.5 rounded-2xl bg-sky-600 hover:bg-sky-700 text-white text-xs sm:text-sm font-bold flex items-center justify-between gap-3 transition shadow-xs"
+              >
+                <span className="inline-flex items-center gap-2.5 min-w-0">
+                  <CalendarPlus className="w-4 h-4 shrink-0" />
+                  <span className="truncate">Thêm vào Outlook Calendar</span>
+                </span>
+                <ExternalLink className="w-4 h-4 shrink-0 opacity-85" />
+              </a>
+
+              <button
+                type="button"
+                onClick={() => handleDownloadCalendar(calendarModalTarget.item)}
+                className="w-full min-h-[46px] px-4 py-2.5 rounded-2xl bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs sm:text-sm font-bold flex items-center justify-between gap-3 transition cursor-pointer"
+              >
+                <span className="inline-flex items-center gap-2.5 min-w-0 text-left">
+                  <Download className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <span className="min-w-0">
+                    <span className="block truncate">Tải tệp sự kiện (.ics)</span>
+                    <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
+                      Apple Calendar, Lịch iPhone / Android, Outlook Desktop
+                    </span>
+                  </span>
+                </span>
+                <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 whitespace-nowrap shrink-0">
+                  Tải .ics
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleCopyCalendarDetails(calendarModalTarget.item)}
+                className="w-full min-h-[44px] px-4 py-2.5 rounded-2xl bg-slate-100 dark:bg-slate-800/80 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs sm:text-sm font-semibold flex items-center justify-between gap-3 transition cursor-pointer"
+              >
+                <span className="inline-flex items-center gap-2.5 min-w-0">
+                  {copiedCalendarDetails ? (
+                    <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  ) : (
+                    <Copy className="w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0" />
+                  )}
+                  <span className="truncate">
+                    {copiedCalendarDetails ? 'Đã sao chép chi tiết sự kiện' : 'Sao chép chi tiết sự kiện'}
+                  </span>
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -3,8 +3,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type {
-  DonationFund,
-  FundExpense,
   PaymentOrder,
   SepayAdminConfig,
   SepayAuthType,
@@ -23,7 +21,6 @@ const CONFIG_FILE = path.resolve(ROOT_DIR, '.sepay-config.json');
 const ORDERS_FILE = path.resolve(ROOT_DIR, '.sepay-orders.json');
 const WEBHOOKS_FILE = path.resolve(ROOT_DIR, '.sepay-webhooks.json');
 const VIPS_FILE = path.resolve(ROOT_DIR, '.sepay-vips.json');
-const FUNDS_FILE = path.resolve(ROOT_DIR, '.sepay-funds.json');
 
 const BOOTSTRAP_ADMIN_EMAILS = [
   'sonlyhongduc@gmail.com',
@@ -33,6 +30,94 @@ const BOOTSTRAP_ADMIN_EMAILS = [
 ];
 
 const DEFAULT_WEBHOOK_URL = 'https://tyt.slhd.id.vn/hooks/sepay-payment';
+
+const RESERVED_WEBHOOK_PATH_PREFIXES = [
+  '/api/sepay/',
+  '/api/auth/',
+  '/api/bhxh/',
+  '/api/tools/',
+  '/api/ai/',
+  '/api/admin/',
+  '/api/citizen-lookup',
+  '/api/health',
+  '/api/diagnostics',
+  '/api/image-proxy',
+  '/api/file-proxy',
+  '/api/facebook-preview',
+  '/api/app-metadata',
+  '/api/health-news-rss',
+  '/oauth/',
+  '/src/',
+  '/assets/',
+  '/node_modules/',
+  '/@',
+];
+
+export function normalizeConfiguredWebhookUrl(raw: unknown): string {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return DEFAULT_WEBHOOK_URL;
+  if (/^(javascript|data|vbscript):/i.test(trimmed)) {
+    throw new Error('Webhook URL không hợp lệ.');
+  }
+  if (trimmed.startsWith('/')) {
+    const cleanPath = trimmed.replace(/\/+$/, '') || '/';
+    if (cleanPath === '/') {
+      throw new Error('Webhook URL không được trỏ vào đường dẫn gốc "/".');
+    }
+    if (RESERVED_WEBHOOK_PATH_PREFIXES.some(prefix => cleanPath === prefix.replace(/\/+$/, '') || cleanPath.startsWith(prefix))) {
+      throw new Error('Đường dẫn Webhook URL trùng với endpoint hệ thống. Vui lòng chọn đường dẫn khác (ví dụ: /hooks/... hoặc /api/hooks/...).');
+    }
+    return cleanPath;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error('Webhook URL phải là URL hợp lệ (ví dụ: https://domain/hooks/ten-webhook) hoặc đường dẫn bắt đầu bằng "/".');
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new Error('Webhook URL chỉ hỗ trợ giao thức http:// hoặc https://.');
+  }
+  const cleanPath = parsed.pathname.replace(/\/+$/, '') || '/';
+  if (cleanPath === '/') {
+    throw new Error('Webhook URL cần có đường dẫn cụ thể (ví dụ: https://domain/hooks/sepay-payment).');
+  }
+  if (RESERVED_WEBHOOK_PATH_PREFIXES.some(prefix => cleanPath === prefix.replace(/\/+$/, '') || cleanPath.startsWith(prefix))) {
+    throw new Error('Đường dẫn Webhook URL trùng với endpoint hệ thống. Vui lòng chọn đường dẫn khác (ví dụ: /hooks/... hoặc /api/hooks/...).');
+  }
+  return `${parsed.origin}${cleanPath}${parsed.search}`;
+}
+
+export function extractWebhookPathname(rawUrl?: string | null): string | null {
+  const s = String(rawUrl || '').trim();
+  if (!s) return null;
+  try {
+    const pathname = s.startsWith('/') ? s.split('?')[0] : new URL(s).pathname;
+    const clean = pathname.replace(/\/+$/, '') || '/';
+    if (clean === '/') return null;
+    if (RESERVED_WEBHOOK_PATH_PREFIXES.some(prefix => clean === prefix.replace(/\/+$/, '') || clean.startsWith(prefix))) {
+      return null;
+    }
+    return clean;
+  } catch {
+    return null;
+  }
+}
+
+export function getConfiguredWebhookPaths(): string[] {
+  const cfg = getStore().config;
+  const set = new Set<string>(['/hooks/sepay-payment', '/api/hooks/sepay-payment']);
+  const customPath = extractWebhookPathname(cfg.webhookUrl);
+  if (customPath) {
+    set.add(customPath);
+    if (customPath.startsWith('/hooks/')) {
+      set.add(`/api${customPath}`);
+    } else if (customPath.startsWith('/api/hooks/')) {
+      set.add(customPath.slice(4));
+    }
+  }
+  return Array.from(set);
+}
 
 const DEFAULT_VIP_PACKAGES: VipPackageConfig[] = [
   {
@@ -45,10 +130,7 @@ const DEFAULT_VIP_PACKAGES: VipPackageConfig[] = [
     isPopular: true,
     isActive: true,
     features: [
-      'Hiển thị huy hiệu Tick Xanh (Verified) cạnh tên tài khoản trên toàn hệ thống',
-      'Xác thực độ tin cậy hồ sơ công dân, doanh nghiệp và đơn vị liên kết',
-      'Kích hoạt tự động tức thì ngay sau khi SePay ghi nhận chuyển khoản thành công',
-      'Lưu trữ mã đơn hàng đối soát thanh toán SePay minh bạch',
+      'Chứng minh là người thật đã được xác minh (hiển thị Tick Xanh Verified trên toàn hệ thống)',
     ],
   },
 ];
@@ -57,6 +139,8 @@ interface StoredSepayConfig extends SepayPublicConfig {
   authType: SepayAuthType;
   apiKey?: string;
   hmacSecret?: string;
+  oauthClientId?: string;
+  oauthClientSecret?: string;
 }
 
 interface StoredVipRecord {
@@ -137,6 +221,8 @@ function normalizeSuffixBounds(
 function buildDefaultConfig(): StoredSepayConfig {
   const envApiKey = String(process.env.SEPAY_WEBHOOK_API_KEY || '').trim();
   const envHmacSecret = String(process.env.SEPAY_HMAC_SECRET || '').trim();
+  const envOauthClientId = String(process.env.SEPAY_OAUTH_CLIENT_ID || '').trim();
+  const envOauthClientSecret = String(process.env.SEPAY_OAUTH_CLIENT_SECRET || '').trim();
   return {
     enabled: true,
     bankCode: 'MBBank',
@@ -149,13 +235,30 @@ function buildDefaultConfig(): StoredSepayConfig {
     orderSuffixMaxLength: 8,
     orderSuffixType: 'integer',
     webhookUrl: DEFAULT_WEBHOOK_URL,
-    qrTemplate: 'compact2',
+    qrTemplate: 'compact',
     packages: DEFAULT_VIP_PACKAGES.map(p => ({ ...p, features: [...p.features] })),
-    authType: envApiKey ? 'api_key' : envHmacSecret ? 'hmac_sha256' : 'none',
+    authType: envHmacSecret
+      ? 'hmac_sha256'
+      : envApiKey
+      ? 'api_key'
+      : envOauthClientId && envOauthClientSecret
+      ? 'oauth2'
+      : 'none',
     apiKey: envApiKey || '',
     hmacSecret: envHmacSecret || '',
+    oauthClientId: envOauthClientId || '',
+    oauthClientSecret: envOauthClientSecret || '',
     updatedAt: new Date().toISOString(),
   };
+}
+
+function normalizeQrTemplate(raw: unknown): SepayBankTemplate {
+  const val = String(raw || '').trim().toLowerCase();
+  if (val === 'qronly' || val === 'qr_only') return 'qronly';
+  if (val === 'standee' || val === 'print') return 'standee';
+  if (val === 'default' || val === 'standard') return 'default';
+  if (val === 'compact' || val === 'compact2') return 'compact';
+  return 'compact';
 }
 
 function getStore(): SepayStore {
@@ -176,6 +279,7 @@ function getStore(): SepayStore {
   const mergedCfg: StoredSepayConfig = {
     ...defaultCfg,
     ...(storedCfg || {}),
+    qrTemplate: normalizeQrTemplate(storedCfg?.qrTemplate ?? defaultCfg.qrTemplate),
     webhookUrl: String(storedCfg?.webhookUrl || defaultCfg.webhookUrl).trim() || DEFAULT_WEBHOOK_URL,
     orderPrefix: normalizeOrderPrefix(storedCfg?.orderPrefix || defaultCfg.orderPrefix),
     orderSuffixMinLength: suffixBounds.minLen,
@@ -187,6 +291,8 @@ function getStore(): SepayStore {
         : defaultCfg.packages,
     apiKey: String(storedCfg?.apiKey || process.env.SEPAY_WEBHOOK_API_KEY || '').trim(),
     hmacSecret: String(storedCfg?.hmacSecret || process.env.SEPAY_HMAC_SECRET || '').trim(),
+    oauthClientId: String(storedCfg?.oauthClientId || process.env.SEPAY_OAUTH_CLIENT_ID || '').trim(),
+    oauthClientSecret: String(storedCfg?.oauthClientSecret || process.env.SEPAY_OAUTH_CLIENT_SECRET || '').trim(),
   };
 
   const storedOrders = readJsonFile<PaymentOrder[]>(ORDERS_FILE);
@@ -238,21 +344,29 @@ function maskSecret(secret?: string): string {
 export function buildSepayQrUrl(params: {
   bankCode: string;
   accountNumber: string;
+  subAccount?: string;
   amountVnd: number;
   orderCode: string;
-  qrTemplate?: SepayBankTemplate;
+  qrTemplate?: SepayBankTemplate | string;
 }): string {
-  const acc = encodeURIComponent(String(params.accountNumber || '').trim());
+  const effectiveAcc = String(params.subAccount || params.accountNumber || '').trim();
+  const acc = encodeURIComponent(effectiveAcc);
   const bank = encodeURIComponent(String(params.bankCode || 'MBBank').trim());
   const amount = Math.max(0, Math.round(Number(params.amountVnd) || 0));
   const des = encodeURIComponent(String(params.orderCode || '').trim());
-  const template = encodeURIComponent(params.qrTemplate || 'compact2');
-  return `https://qr.sepay.vn/img?acc=${acc}&bank=${bank}&amount=${amount}&des=${des}&template=${template}`;
+  const template = normalizeQrTemplate(params.qrTemplate);
+  const base = `https://qr.sepay.vn/img?acc=${acc}&bank=${bank}&amount=${amount}&des=${des}`;
+  return template === 'default' ? base : `${base}&template=${encodeURIComponent(template)}`;
 }
 
 export function getPublicSepayConfig(): SepayPublicConfig {
-  const cfg = getStore().config;
+  const store = getStore();
+  const cfg = store.config;
   const bounds = normalizeSuffixBounds(cfg.orderSuffixMinLength, cfg.orderSuffixMaxLength);
+  const verifiedUids = Object.values(store.vips || {})
+    .filter(rec => normalizeVipStatusRecord(rec).isVip)
+    .map(rec => rec.uid)
+    .filter(Boolean);
   return {
     enabled: Boolean(cfg.enabled),
     bankCode: cfg.bankCode,
@@ -265,8 +379,9 @@ export function getPublicSepayConfig(): SepayPublicConfig {
     orderSuffixMaxLength: bounds.maxLen,
     orderSuffixType: 'integer',
     webhookUrl: cfg.webhookUrl || DEFAULT_WEBHOOK_URL,
-    qrTemplate: cfg.qrTemplate || 'compact2',
+    qrTemplate: normalizeQrTemplate(cfg.qrTemplate),
     packages: cfg.packages.map(p => ({ ...p, features: [...p.features] })),
+    verifiedUids,
     updatedAt: cfg.updatedAt,
   };
 }
@@ -275,6 +390,9 @@ export function getAdminSepayConfig(): SepayAdminConfig {
   const cfg = getStore().config;
   const effectiveApiKey = cfg.apiKey || String(process.env.SEPAY_WEBHOOK_API_KEY || '').trim();
   const effectiveHmac = cfg.hmacSecret || String(process.env.SEPAY_HMAC_SECRET || '').trim();
+  const effectiveOauthClientId = cfg.oauthClientId || String(process.env.SEPAY_OAUTH_CLIENT_ID || '').trim();
+  const effectiveOauthClientSecret =
+    cfg.oauthClientSecret || String(process.env.SEPAY_OAUTH_CLIENT_SECRET || '').trim();
   return {
     ...getPublicSepayConfig(),
     authType: cfg.authType,
@@ -282,6 +400,9 @@ export function getAdminSepayConfig(): SepayAdminConfig {
     apiKeyMasked: maskSecret(effectiveApiKey),
     hasHmacSecret: Boolean(effectiveHmac),
     hmacSecretMasked: maskSecret(effectiveHmac),
+    oauthClientId: effectiveOauthClientId,
+    hasOauthClientSecret: Boolean(effectiveOauthClientSecret),
+    oauthClientSecretMasked: maskSecret(effectiveOauthClientSecret),
   };
 }
 
@@ -507,6 +628,13 @@ function generateOrderCode(
 
 export async function createUserPaymentOrder(req: any): Promise<{ ok: true; order: PaymentOrder; config: SepayPublicConfig }> {
   const caller = await verifyAuthenticatedUser(req);
+  const currentVip = await getUserVipStatus(req);
+  if (currentVip.isVip) {
+    throw new Error(
+      'Tài khoản của bạn đã được xác minh chính thức (Verified) và đang còn hiệu lực nên không thể mua lại gói Verify.'
+    );
+  }
+
   const store = getStore();
   const cfg = store.config;
   if (!cfg.enabled) {
@@ -548,6 +676,7 @@ export async function createUserPaymentOrder(req: any): Promise<{ ok: true; orde
     qrUrl: buildSepayQrUrl({
       bankCode: cfg.bankCode,
       accountNumber: cfg.accountNumber,
+      subAccount: cfg.subAccount,
       amountVnd,
       orderCode,
       qrTemplate: cfg.qrTemplate,
@@ -570,6 +699,7 @@ export async function listUserOrders(req: any): Promise<{ ok: true; orders: Paym
       qrUrl: buildSepayQrUrl({
         bankCode: store.config.bankCode,
         accountNumber: store.config.accountNumber,
+        subAccount: store.config.subAccount,
         amountVnd: o.amountVnd,
         orderCode: o.orderCode,
         qrTemplate: store.config.qrTemplate,
@@ -607,6 +737,7 @@ export async function getUserOrderStatus(req: any, orderCodeParam?: string): Pro
       qrUrl: buildSepayQrUrl({
         bankCode: store.config.bankCode,
         accountNumber: store.config.accountNumber,
+        subAccount: store.config.subAccount,
         amountVnd: order.amountVnd,
         orderCode: order.orderCode,
         qrTemplate: store.config.qrTemplate,
@@ -630,6 +761,7 @@ export async function getAdminSepayState(req: any): Promise<{
     qrUrl: buildSepayQrUrl({
       bankCode: store.config.bankCode,
       accountNumber: store.config.accountNumber,
+      subAccount: store.config.subAccount,
       amountVnd: o.amountVnd,
       orderCode: o.orderCode,
       qrTemplate: store.config.qrTemplate,
@@ -650,10 +782,12 @@ export async function saveAdminSepayConfig(req: any): Promise<{ ok: true; config
   const store = getStore();
   const prev = store.config;
 
-  const allowedAuthTypes: SepayAuthType[] = ['api_key', 'hmac_sha256', 'none'];
+  const allowedAuthTypes: SepayAuthType[] = ['api_key', 'hmac_sha256', 'oauth2', 'none'];
   const nextAuthType = allowedAuthTypes.includes(body.authType) ? body.authType : prev.authType;
-  const allowedTemplates: SepayBankTemplate[] = ['compact', 'compact2', 'qr_only', 'print'];
-  const nextTemplate = allowedTemplates.includes(body.qrTemplate) ? body.qrTemplate : prev.qrTemplate;
+  const nextTemplate =
+    body.qrTemplate !== undefined
+      ? normalizeQrTemplate(body.qrTemplate)
+      : normalizeQrTemplate(prev.qrTemplate);
 
   let nextPackages = prev.packages;
   if (Array.isArray(body.packages) && body.packages.length > 0) {
@@ -686,6 +820,18 @@ export async function saveAdminSepayConfig(req: any): Promise<{ ok: true; config
       ? ''
       : prev.hmacSecret || '';
 
+  const nextOauthClientId =
+    typeof body.oauthClientId === 'string'
+      ? body.oauthClientId.trim().slice(0, 120)
+      : prev.oauthClientId || '';
+
+  const nextOauthClientSecret =
+    typeof body.oauthClientSecret === 'string' && body.oauthClientSecret.trim()
+      ? body.oauthClientSecret.trim()
+      : body.clearOauthClientSecret
+      ? ''
+      : prev.oauthClientSecret || '';
+
   const rawPrefixInput =
     typeof body.orderPrefix === 'string' ? body.orderPrefix.trim().toUpperCase() : prev.orderPrefix;
   const lettersOnlyPrefix = rawPrefixInput.replace(/[^A-Z]/g, '').slice(0, 5);
@@ -696,6 +842,11 @@ export async function saveAdminSepayConfig(req: any): Promise<{ ok: true; config
     body.orderSuffixMinLength ?? prev.orderSuffixMinLength,
     body.orderSuffixMaxLength ?? prev.orderSuffixMaxLength
   );
+
+  const nextWebhookUrl =
+    body.webhookUrl !== undefined
+      ? normalizeConfiguredWebhookUrl(body.webhookUrl)
+      : prev.webhookUrl || DEFAULT_WEBHOOK_URL;
 
   const nextCfg: StoredSepayConfig = {
     enabled: typeof body.enabled === 'boolean' ? body.enabled : prev.enabled,
@@ -708,12 +859,14 @@ export async function saveAdminSepayConfig(req: any): Promise<{ ok: true; config
     orderSuffixMinLength: suffixBounds.minLen,
     orderSuffixMaxLength: suffixBounds.maxLen,
     orderSuffixType: 'integer',
-    webhookUrl: String(body.webhookUrl || prev.webhookUrl || DEFAULT_WEBHOOK_URL).trim() || DEFAULT_WEBHOOK_URL,
+    webhookUrl: nextWebhookUrl,
     qrTemplate: nextTemplate,
     packages: nextPackages,
     authType: nextAuthType,
     apiKey: nextApiKey,
     hmacSecret: nextHmacSecret,
+    oauthClientId: nextOauthClientId,
+    oauthClientSecret: nextOauthClientSecret,
     updatedAt: new Date().toISOString(),
   };
 
@@ -771,6 +924,7 @@ export async function createAdminCustomOrder(req: any): Promise<{ ok: true; orde
     qrUrl: buildSepayQrUrl({
       bankCode: cfg.bankCode,
       accountNumber: cfg.accountNumber,
+      subAccount: cfg.subAccount,
       amountVnd,
       orderCode,
       qrTemplate: cfg.qrTemplate,
@@ -901,6 +1055,7 @@ export async function checkAdminOrderPayment(req: any): Promise<{
     qrUrl: buildSepayQrUrl({
       bankCode: store.config.bankCode,
       accountNumber: store.config.accountNumber,
+      subAccount: store.config.subAccount,
       amountVnd: ord.amountVnd,
       orderCode: ord.orderCode,
       qrTemplate: store.config.qrTemplate,
@@ -1207,6 +1362,238 @@ function constantTimeEquals(aStr: string, bStr: string): boolean {
   return crypto.timingSafeEqual(a, b);
 }
 
+interface OAuthTokenPayload {
+  sub: string;
+  typ: 'access' | 'refresh';
+  scope: string;
+  iat: number;
+  exp: number;
+}
+
+function signSepayOAuthToken(payload: OAuthTokenPayload, secret: string): string {
+  const encodedPayload = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto.createHmac('sha256', secret).update(encodedPayload, 'utf8').digest('base64url');
+  return `${encodedPayload}.${sig}`;
+}
+
+function verifySepayOAuthToken(
+  token: string,
+  secret: string,
+  expectedTyp: 'access' | 'refresh',
+  expectedClientId?: string
+): { valid: boolean; payload?: OAuthTokenPayload; error?: string } {
+  const parts = String(token || '').trim().split('.');
+  if (parts.length !== 2 || !parts[0] || !parts[1]) {
+    return { valid: false, error: 'Định dạng Bearer Token OAuth 2.0 không hợp lệ.' };
+  }
+  const [encodedPayload, incomingSig] = parts;
+  const expectedSig = crypto
+    .createHmac('sha256', secret)
+    .update(encodedPayload, 'utf8')
+    .digest('base64url');
+  if (!constantTimeEquals(incomingSig, expectedSig)) {
+    return { valid: false, error: 'Chữ ký Token OAuth 2.0 không hợp lệ.' };
+  }
+  try {
+    const decoded = JSON.parse(Buffer.from(encodedPayload, 'base64url').toString('utf8')) as OAuthTokenPayload;
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (!decoded || decoded.typ !== expectedTyp) {
+      return { valid: false, error: 'Loại Token OAuth 2.0 không phù hợp.' };
+    }
+    if (!decoded.exp || decoded.exp <= nowSec) {
+      return { valid: false, error: 'Token OAuth 2.0 đã hết hạn.' };
+    }
+    if (expectedClientId && decoded.sub !== expectedClientId) {
+      return { valid: false, error: 'Client ID trong Token OAuth 2.0 không khớp.' };
+    }
+    return { valid: true, payload: decoded };
+  } catch {
+    return { valid: false, error: 'Không thể giải mã Token OAuth 2.0.' };
+  }
+}
+
+function parseOAuthRequestBody(req: any): Record<string, any> {
+  const raw = req?.body;
+  if (!raw) return {};
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        return parsed && typeof parsed === 'object' ? parsed : {};
+      } catch {
+        return {};
+      }
+    }
+    const params = new URLSearchParams(trimmed);
+    const out: Record<string, string> = {};
+    params.forEach((v, k) => {
+      out[k] = v;
+    });
+    return out;
+  }
+  return typeof raw === 'object' ? raw : {};
+}
+
+export function handleSepayOAuthToken(req: any): SepayWebhookResult {
+  const cfg = getStore().config;
+  const expectedClientId = String(
+    cfg.oauthClientId || process.env.SEPAY_OAUTH_CLIENT_ID || ''
+  ).trim();
+  const expectedClientSecret = String(
+    cfg.oauthClientSecret || process.env.SEPAY_OAUTH_CLIENT_SECRET || ''
+  ).trim();
+
+  if (!expectedClientId || !expectedClientSecret) {
+    return {
+      statusCode: 400,
+      body: {
+        error: 'invalid_client',
+        error_description: 'OAuth 2.0 Client ID và Client Secret chưa được cấu hình trên máy chủ.',
+      },
+    };
+  }
+
+  const body = parseOAuthRequestBody(req);
+  const authHeader = String(req?.headers?.authorization || req?.headers?.Authorization || '').trim();
+  let basicClientId = '';
+  let basicClientSecret = '';
+  if (authHeader.toLowerCase().startsWith('basic ')) {
+    try {
+      const decoded = Buffer.from(authHeader.slice(6).trim(), 'base64').toString('utf8');
+      const colonIdx = decoded.indexOf(':');
+      if (colonIdx >= 0) {
+        basicClientId = decodeURIComponent(decoded.slice(0, colonIdx));
+        basicClientSecret = decodeURIComponent(decoded.slice(colonIdx + 1));
+      }
+    } catch {
+      // ignore malformed basic header
+    }
+  }
+
+  const incomingClientId = String(
+    basicClientId || body.client_id || body.clientId || ''
+  ).trim();
+  const incomingClientSecret = String(
+    basicClientSecret || body.client_secret || body.clientSecret || ''
+  ).trim();
+  const incomingRefreshToken = String(
+    body.refresh_token || body.refreshToken || ''
+  ).trim();
+  const grantType = String(
+    body.grant_type || (incomingRefreshToken ? 'refresh_token' : 'client_credentials')
+  )
+    .trim()
+    .toLowerCase();
+
+  const usesCamelCaseClient =
+    Boolean(body.clientId || body.clientSecret || body.refreshToken) && !body.grant_type;
+
+  if (grantType === 'refresh_token') {
+    if (!incomingRefreshToken) {
+      return {
+        statusCode: 400,
+        body: {
+          error: 'invalid_request',
+          error_description: 'Thiếu refresh_token.',
+        },
+      };
+    }
+    if (incomingClientId && !constantTimeEquals(incomingClientId, expectedClientId)) {
+      return {
+        statusCode: 401,
+        body: {
+          error: 'invalid_client',
+          error_description: 'Client ID không hợp lệ.',
+        },
+      };
+    }
+    const verifiedRefresh = verifySepayOAuthToken(
+      incomingRefreshToken,
+      expectedClientSecret,
+      'refresh',
+      expectedClientId
+    );
+    if (!verifiedRefresh.valid) {
+      return {
+        statusCode: 401,
+        body: {
+          error: 'invalid_grant',
+          error_description: verifiedRefresh.error || 'Refresh token không hợp lệ hoặc đã hết hạn.',
+        },
+      };
+    }
+  } else if (grantType === 'client_credentials' || grantType === 'password') {
+    if (
+      !incomingClientId ||
+      !incomingClientSecret ||
+      !constantTimeEquals(incomingClientId, expectedClientId) ||
+      !constantTimeEquals(incomingClientSecret, expectedClientSecret)
+    ) {
+      return {
+        statusCode: 401,
+        body: {
+          error: 'invalid_client',
+          error_description: 'client_id hoặc client_secret không chính xác.',
+        },
+      };
+    }
+  } else {
+    return {
+      statusCode: 400,
+      body: {
+        error: 'unsupported_grant_type',
+        error_description: 'Chỉ hỗ trợ grant_type=client_credentials hoặc grant_type=refresh_token.',
+      },
+    };
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const accessExpiresIn = 3600;
+  const refreshExpiresIn = 30 * 86400;
+
+  const accessToken = signSepayOAuthToken(
+    {
+      sub: expectedClientId,
+      typ: 'access',
+      scope: 'webhook',
+      iat: nowSec,
+      exp: nowSec + accessExpiresIn,
+    },
+    expectedClientSecret
+  );
+  const refreshToken = signSepayOAuthToken(
+    {
+      sub: expectedClientId,
+      typ: 'refresh',
+      scope: 'webhook',
+      iat: nowSec,
+      exp: nowSec + refreshExpiresIn,
+    },
+    expectedClientSecret
+  );
+
+  return {
+    statusCode: 200,
+    body: {
+      access_token: accessToken,
+      token_type: 'Bearer',
+      expires_in: accessExpiresIn,
+      refresh_token: refreshToken,
+      scope: 'webhook',
+      ...(usesCamelCaseClient
+        ? {
+            data: {
+              accessToken,
+              refreshToken,
+              expiredIn: accessExpiresIn,
+            },
+          }
+        : {}),
+    },
+  };
+}
+
 function verifyWebhookAuth(req: any, cfg: StoredSepayConfig): { ok: boolean; method: string; error?: string } {
   const authType = cfg.authType || 'none';
   if (authType === 'none') {
@@ -1219,66 +1606,109 @@ function verifyWebhookAuth(req: any, cfg: StoredSepayConfig): { ok: boolean; met
       return { ok: false, method: 'api_key', error: 'SePay API Key chưa được cấu hình trên máy chủ.' };
     }
     const authHeader = String(req?.headers?.authorization || req?.headers?.Authorization || '').trim();
-    const xApiKey = String(req?.headers?.['x-api-key'] || '').trim();
-    let incomingKey = xApiKey;
-    if (!incomingKey && authHeader) {
-      const match = authHeader.match(/^(?:Apikey|Bearer)\s+(.+)$/i);
-      incomingKey = match ? match[1].trim() : authHeader;
+    // Official SePay API Key format: Authorization: Apikey YOUR_API_KEY
+    if (!authHeader || !/^Apikey\s+/i.test(authHeader)) {
+      return {
+        ok: false,
+        method: 'api_key',
+        error: 'Thiếu hoặc sai định dạng header Authorization: Apikey YOUR_API_KEY.',
+      };
     }
+    const incomingKey = authHeader.replace(/^Apikey\s+/i, '').trim();
     if (!incomingKey || !constantTimeEquals(incomingKey, expectedKey)) {
       return { ok: false, method: 'api_key', error: 'API Key xác thực SePay Webhook không hợp lệ.' };
     }
     return { ok: true, method: 'api_key' };
   }
 
+  if (authType === 'oauth2') {
+    const expectedClientId = String(
+      cfg.oauthClientId || process.env.SEPAY_OAUTH_CLIENT_ID || ''
+    ).trim();
+    const expectedSecret = String(
+      cfg.oauthClientSecret || process.env.SEPAY_OAUTH_CLIENT_SECRET || ''
+    ).trim();
+    if (!expectedClientId || !expectedSecret) {
+      return {
+        ok: false,
+        method: 'oauth2',
+        error: 'OAuth 2.0 Client ID và Client Secret chưa được cấu hình đầy đủ trên máy chủ.',
+      };
+    }
+    const authHeader = String(req?.headers?.authorization || req?.headers?.Authorization || '').trim();
+    const match = authHeader.match(/^Bearer\s+(.+)$/i);
+    const token = match ? match[1].trim() : '';
+    if (!token) {
+      return { ok: false, method: 'oauth2', error: 'Thiếu header Authorization: Bearer {access_token}.' };
+    }
+    const verified = verifySepayOAuthToken(
+      token,
+      expectedSecret,
+      'access',
+      expectedClientId
+    );
+    if (!verified.valid) {
+      return { ok: false, method: 'oauth2', error: verified.error || 'OAuth 2.0 Access Token không hợp lệ.' };
+    }
+    return { ok: true, method: 'oauth2' };
+  }
+
   if (authType === 'hmac_sha256') {
     const secret = String(cfg.hmacSecret || process.env.SEPAY_HMAC_SECRET || '').trim();
     if (!secret) {
-      return { ok: false, method: 'hmac_sha256', error: 'SePay HMAC Secret chưa được cấu hình.' };
+      return { ok: false, method: 'hmac_sha256', error: 'SePay HMAC Secret chưa được cấu hình trên máy chủ.' };
     }
-    const sigRaw = String(
-      req?.headers?.['x-sepay-signature'] ||
-        req?.headers?.signature ||
-        req?.headers?.['x-signature'] ||
-        ''
-    ).trim();
-    if (!sigRaw) {
-      return { ok: false, method: 'hmac_sha256', error: 'Thiếu chữ ký HMAC-SHA256 từ SePay.' };
-    }
-    const normalizedSig = sigRaw.replace(/^sha256=/i, '').trim();
-    const rawPayloadStr = req?.rawBody
-      ? Buffer.isBuffer(req.rawBody)
-        ? req.rawBody.toString('utf8')
-        : String(req.rawBody)
-      : typeof req?.body === 'string'
-      ? req.body
-      : JSON.stringify(req?.body || {});
-
+    // Official SePay HMAC-SHA256 specification:
+    // Headers: X-SePay-Signature: sha256={hex_hash} & X-SePay-Timestamp: {unix_seconds}
+    // Signed payload: `${timestamp}.${rawBody}`
+    const sigHeader = String(req?.headers?.['x-sepay-signature'] || '').trim();
     const tsHeader = String(req?.headers?.['x-sepay-timestamp'] || '').trim();
-    const candidates: string[] = [rawPayloadStr];
-    if (tsHeader) {
-      const tsNum = Number(tsHeader);
-      if (!Number.isFinite(tsNum) || Math.abs(Math.floor(Date.now() / 1000) - tsNum) > 300) {
-        return {
-          ok: false,
-          method: 'hmac_sha256',
-          error: 'X-SePay-Timestamp đã hết hạn hoặc không hợp lệ (quá 5 phút).',
-        };
-      }
-      candidates.unshift(`${tsHeader}.${rawPayloadStr}`);
+
+    if (!tsHeader || !/^\d+$/.test(tsHeader)) {
+      return {
+        ok: false,
+        method: 'hmac_sha256',
+        error: 'Thiếu hoặc sai định dạng header X-SePay-Timestamp (Unix timestamp giây).',
+      };
+    }
+    const tsNum = Number(tsHeader);
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (!Number.isFinite(tsNum) || Math.abs(nowSec - tsNum) > 300) {
+      return {
+        ok: false,
+        method: 'hmac_sha256',
+        error: 'X-SePay-Timestamp đã hết hạn hoặc chênh lệch quá 300 giây.',
+      };
     }
 
-    const matched = candidates.some(candidate => {
-      const expectedHex = crypto.createHmac('sha256', secret).update(candidate, 'utf8').digest('hex');
-      const expectedB64 = crypto.createHmac('sha256', secret).update(candidate, 'utf8').digest('base64');
-      return (
-        constantTimeEquals(normalizedSig.toLowerCase(), expectedHex.toLowerCase()) ||
-        constantTimeEquals(normalizedSig, expectedB64)
-      );
-    });
+    const sigMatch = sigHeader.match(/^sha256=([a-f0-9]{64})$/i);
+    if (!sigMatch) {
+      return {
+        ok: false,
+        method: 'hmac_sha256',
+        error: 'Thiếu hoặc sai định dạng header X-SePay-Signature (chuẩn: sha256={hex_64}).',
+      };
+    }
+    const incomingHex = sigMatch[1].toLowerCase();
 
-    if (!matched) {
-      return { ok: false, method: 'hmac_sha256', error: 'Chữ ký HMAC-SHA256 không khớp.' };
+    let rawBodyStr = '';
+    if (req?.rawBody !== undefined && req.rawBody !== null) {
+      rawBodyStr = Buffer.isBuffer(req.rawBody) ? req.rawBody.toString('utf8') : String(req.rawBody);
+    } else if (typeof req?.body === 'string') {
+      rawBodyStr = req.body;
+    } else {
+      rawBodyStr = JSON.stringify(req?.body ?? {});
+    }
+
+    const payloadToSign = `${tsHeader}.${rawBodyStr}`;
+    const expectedHex = crypto
+      .createHmac('sha256', secret)
+      .update(payloadToSign, 'utf8')
+      .digest('hex')
+      .toLowerCase();
+
+    if (!constantTimeEquals(incomingHex, expectedHex)) {
+      return { ok: false, method: 'hmac_sha256', error: 'Chữ ký HMAC-SHA256 (X-SePay-Signature) không khớp.' };
     }
     return { ok: true, method: 'hmac_sha256' };
   }
@@ -1520,7 +1950,119 @@ export function processSepayWebhook(
 
 export async function simulateSepayDemoPayment(req: any): Promise<Record<string, any>> {
   await verifyAdminCaller(req);
-  throw new Error('Chức năng test giả lập webhook đơn hàng đã tắt. Vui lòng sử dụng nút Kiểm tra để đối soát giao dịch thực tế.');
+  const body = parseBody(req);
+  const store = getStore();
+  const code = String(body.orderCode || '').trim().toUpperCase();
+  if (!code) {
+    throw new Error('Thiếu mã đơn hàng để chạy Sandbox thành công.');
+  }
+
+  const orderIdx = store.orders.findIndex(o => o.orderCode === code);
+  if (orderIdx < 0) {
+    throw new Error(`Không tìm thấy đơn hàng ${code}.`);
+  }
+
+  const order = store.orders[orderIdx];
+  if (order.status === 'cancelled') {
+    throw new Error(`Đơn hàng ${code} đã bị hủy.`);
+  }
+
+  const buildFreshQr = (ord: PaymentOrder): PaymentOrder => ({
+    ...ord,
+    qrUrl: buildSepayQrUrl({
+      bankCode: store.config.bankCode,
+      accountNumber: store.config.accountNumber,
+      subAccount: store.config.subAccount,
+      amountVnd: ord.amountVnd,
+      orderCode: ord.orderCode,
+      qrTemplate: store.config.qrTemplate,
+    }),
+  });
+
+  if (order.status === 'paid') {
+    let existingVip = order.uid ? store.vips[order.uid] : undefined;
+    if (order.uid && (!existingVip?.isVip || existingVip.vipOrderCode !== order.orderCode) && (order.orderType === 'vip_package' || (order.durationDays || 0) > 0)) {
+      existingVip = activateVipForUser({
+        uid: order.uid,
+        userEmail: order.userEmail,
+        userName: order.userName,
+        vipTier: order.packageId,
+        vipPackageName: order.packageName,
+        durationDays: order.durationDays || 365,
+        orderCode: order.orderCode,
+        source: 'admin',
+      });
+    }
+    return {
+      ok: true,
+      sandbox: true,
+      order: buildFreshQr(order),
+      vipStatus: normalizeVipStatusRecord(existingVip),
+    };
+  }
+
+  const now = new Date().toISOString();
+  const sandboxTxId = 900000000 + crypto.randomInt(100000, 99999999);
+  const sandboxRef = `SANDBOX-${order.orderCode}`;
+
+  const updatedOrder: PaymentOrder = buildFreshQr({
+    ...order,
+    status: 'paid',
+    sepayTransactionId: sandboxTxId,
+    sepayReferenceCode: sandboxRef,
+    sepayGateway: store.config.bankCode || 'SePay Sandbox',
+    paidAmountVnd: order.amountVnd,
+    paidAt: now,
+    updatedAt: now,
+    adminNote: order.adminNote
+      ? `${order.adminNote} · Sandbox thành công (Admin)`
+      : 'Sandbox thành công (Admin)',
+  });
+
+  const nextOrders = [...store.orders];
+  nextOrders[orderIdx] = updatedOrder;
+  persistOrders(nextOrders);
+
+  let activatedVip: StoredVipRecord | undefined;
+  if (updatedOrder.uid && (updatedOrder.orderType === 'vip_package' || (updatedOrder.durationDays || 0) > 0)) {
+    activatedVip = activateVipForUser({
+      uid: updatedOrder.uid,
+      userEmail: updatedOrder.userEmail,
+      userName: updatedOrder.userName,
+      vipTier: updatedOrder.packageId,
+      vipPackageName: updatedOrder.packageName,
+      durationDays: updatedOrder.durationDays || 365,
+      orderCode: updatedOrder.orderCode,
+      source: 'admin',
+    });
+  }
+
+  const sandboxLog: SepayWebhookLog = {
+    id: `wh_sandbox_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+    sepayTransactionId: sandboxTxId,
+    gateway: `${store.config.bankCode || 'MBBank'} (Sandbox Admin)`,
+    transactionDate: now,
+    accountNumber: store.config.subAccount || store.config.accountNumber,
+    subAccount: store.config.subAccount || null,
+    code: updatedOrder.orderCode,
+    content: `SANDBOX ${updatedOrder.orderCode}`,
+    transferType: 'in',
+    transferAmount: updatedOrder.amountVnd,
+    referenceCode: sandboxRef,
+    description: 'Sandbox thành công kích hoạt trực tiếp bởi Admin',
+    matchedOrderCode: updatedOrder.orderCode,
+    matchStatus: 'matched_paid',
+    authMethod: 'admin_sandbox',
+    receivedAt: now,
+  };
+  persistWebhooks([sandboxLog, ...store.webhooks]);
+
+  return {
+    ok: true,
+    sandbox: true,
+    order: updatedOrder,
+    vipStatus: normalizeVipStatusRecord(activatedVip),
+  };
 }
 
 export async function testAdminWebhookEndpoint(req: any): Promise<Record<string, any>> {
@@ -1565,92 +2107,4 @@ export async function adminMarkOrderPaid(req: any): Promise<{ ok: true; order: P
   }
 
   return { ok: true, order: updatedOrder };
-}
-
-export async function getAdminFundsState(req: any): Promise<{ ok: true; funds: DonationFund[] }> {
-  await verifyAdminCaller(req);
-  const funds = readJsonFile<DonationFund[]>(FUNDS_FILE) || [];
-  return { ok: true, funds: Array.isArray(funds) ? funds : [] };
-}
-
-export async function saveAdminFund(req: any): Promise<{ ok: true; fund: DonationFund }> {
-  await verifyAdminCaller(req);
-  const body = parseBody(req);
-  const funds = readJsonFile<DonationFund[]>(FUNDS_FILE) || [];
-  const fundId = String(body.id || `fund_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`).trim();
-  const now = new Date().toISOString();
-
-  const existingIdx = funds.findIndex(f => f.id === fundId);
-  const fund: DonationFund = {
-    id: fundId,
-    name: String(body.name || 'Quỹ Từ Thiện Cộng Đồng').trim().slice(0, 140),
-    description: String(body.description || '').trim().slice(0, 400),
-    targetAmountVnd: Math.max(0, Number(body.targetAmountVnd) || 1000000),
-    usePresetSepayConfig: body.usePresetSepayConfig !== false,
-    bankCode: body.bankCode ? String(body.bankCode).trim() : undefined,
-    bankName: body.bankName ? String(body.bankName).trim() : undefined,
-    accountNumber: body.accountNumber ? String(body.accountNumber).trim() : undefined,
-    accountHolder: body.accountHolder ? String(body.accountHolder).trim() : undefined,
-    orderPrefix: body.orderPrefix ? String(body.orderPrefix).toUpperCase().replace(/[^A-Z]/g, '').slice(0, 5) : undefined,
-    expenses: existingIdx >= 0 ? funds[existingIdx].expenses || [] : [],
-    createdAt: existingIdx >= 0 ? funds[existingIdx].createdAt : now,
-    updatedAt: now,
-  };
-
-  const nextFunds = existingIdx >= 0
-    ? funds.map(f => (f.id === fundId ? fund : f))
-    : [fund, ...funds];
-
-  writeJsonFile(FUNDS_FILE, nextFunds);
-  return { ok: true, fund };
-}
-
-export async function deleteAdminFund(req: any): Promise<{ ok: true; deletedId: string }> {
-  await verifyAdminCaller(req);
-  const body = parseBody(req);
-  const fundId = String(body.id || req?.query?.id || '').trim();
-  const funds = readJsonFile<DonationFund[]>(FUNDS_FILE) || [];
-  const nextFunds = funds.filter(f => f.id !== fundId);
-  writeJsonFile(FUNDS_FILE, nextFunds);
-  return { ok: true, deletedId: fundId };
-}
-
-export async function addFundExpense(req: any): Promise<{ ok: true; fund: DonationFund }> {
-  await verifyAdminCaller(req);
-  const body = parseBody(req);
-  const fundId = String(body.fundId || '').trim();
-  const purpose = String(body.purpose || '').trim();
-  const amountVnd = Math.max(1000, Number(body.amountVnd) || 0);
-  if (!fundId || !purpose || amountVnd <= 0) {
-    throw new Error('Vui lòng nhập đầy đủ thông tin dòng tiền ra (mục đích và số tiền hợp lệ).');
-  }
-
-  const funds = readJsonFile<DonationFund[]>(FUNDS_FILE) || [];
-  const fundIdx = funds.findIndex(f => f.id === fundId);
-  if (fundIdx < 0) {
-    throw new Error('Không tìm thấy quỹ tài chính.');
-  }
-
-  const now = new Date().toISOString();
-  const expense: FundExpense = {
-    id: `exp_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
-    fundId,
-    purpose,
-    amountVnd,
-    expenseDate: String(body.expenseDate || now.split('T')[0]),
-    notes: body.notes ? String(body.notes).trim() : undefined,
-    createdBy: 'admin',
-    createdAt: now,
-  };
-
-  const targetFund = funds[fundIdx];
-  const updatedFund: DonationFund = {
-    ...targetFund,
-    expenses: [expense, ...(targetFund.expenses || [])],
-    updatedAt: now,
-  };
-
-  const nextFunds = funds.map(f => (f.id === fundId ? updatedFund : f));
-  writeJsonFile(FUNDS_FILE, nextFunds);
-  return { ok: true, fund: updatedFund };
 }

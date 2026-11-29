@@ -45,6 +45,7 @@ import {
 } from 'lucide-react';
 import { SystemSettings } from '../../types';
 import { useAuth } from '../../contexts/AuthContext';
+import { resolveNavLabelOverride } from '../../services/firebaseService';
 import { StationLogo } from '../common/StationLogo';
 import { UserAvatar } from '../common/UserAvatar';
 
@@ -81,6 +82,7 @@ export interface AdminNavItem {
   id: AdminSubTab;
   label: string;
   shortLabel: string;
+  customBadge?: string;
   icon: React.ComponentType<{ className?: string }>;
   adminOnly?: boolean;
   badgeCount?: number;
@@ -90,6 +92,7 @@ export interface AdminNavItem {
 export interface AdminNavGroup {
   id: string;
   title: string;
+  customBadge?: string;
   icon: React.ComponentType<{ className?: string }>;
   items: AdminNavItem[];
 }
@@ -483,13 +486,30 @@ export const AdminShell: React.FC<AdminShellProps> = ({
 
   const groups = useMemo(() => {
     const raw = buildAdminNavGroups(counts);
+    const groupOverrides = settings.navLabelConfig?.adminGroups;
+    const tabOverrides = settings.navLabelConfig?.adminTabs;
     return raw
-      .map(g => ({
-        ...g,
-        items: g.items.filter(item => !item.adminOnly || isAdmin),
-      }))
+      .map(g => {
+        const groupMeta = resolveNavLabelOverride(groupOverrides, g.id, g.title);
+        return {
+          ...g,
+          title: groupMeta.label,
+          customBadge: groupMeta.badge,
+          items: g.items
+            .filter(item => !item.adminOnly || isAdmin)
+            .map(item => {
+              const tabMeta = resolveNavLabelOverride(tabOverrides, item.id, item.label);
+              return {
+                ...item,
+                label: tabMeta.label,
+                shortLabel: tabMeta.hasCustomLabel ? tabMeta.label : item.shortLabel,
+                customBadge: tabMeta.badge,
+              };
+            }),
+        };
+      })
       .filter(g => g.items.length > 0);
-  }, [counts, isAdmin]);
+  }, [counts, isAdmin, settings.navLabelConfig]);
 
   const activeGroup = useMemo(
     () => groups.find(g => g.items.some(i => i.id === activeSubTab)) || groups[0],
@@ -902,11 +922,18 @@ export const AdminShell: React.FC<AdminShellProps> = ({
                       )}
                       <span className="truncate text-left">{group.title}</span>
                     </span>
-                    <ChevronDown
-                      className={`w-3.5 h-3.5 shrink-0 transition-transform ${
-                        isGroupOpen ? 'rotate-180' : ''
-                      }`}
-                    />
+                    <span className="flex items-center gap-1.5 shrink-0">
+                      {group.customBadge && (
+                        <span className="text-[10px] font-bold normal-case tracking-normal opacity-80 truncate max-w-[76px]">
+                          · {group.customBadge}
+                        </span>
+                      )}
+                      <ChevronDown
+                        className={`w-3.5 h-3.5 shrink-0 transition-transform ${
+                          isGroupOpen ? 'rotate-180' : ''
+                        }`}
+                      />
+                    </span>
                   </button>
                 )}
 
@@ -927,6 +954,7 @@ export const AdminShell: React.FC<AdminShellProps> = ({
                         typeof item.badgeCount === 'number' && item.badgeCount > 0
                           ? item.badgeCount
                           : undefined;
+                      const hoverBadge = badgeText !== undefined ? badgeText : item.customBadge;
                       return (
                         <button
                           key={item.id}
@@ -940,7 +968,7 @@ export const AdminShell: React.FC<AdminShellProps> = ({
                             const rect = e.currentTarget.getBoundingClientRect();
                             setHoveredNav({
                               label: item.label,
-                              badge: badgeText,
+                              badge: hoverBadge,
                               top: rect.top + rect.height / 2,
                               left: rect.right + 12,
                             });
@@ -951,7 +979,7 @@ export const AdminShell: React.FC<AdminShellProps> = ({
                             const rect = e.currentTarget.getBoundingClientRect();
                             setHoveredNav({
                               label: item.label,
-                              badge: badgeText,
+                              badge: hoverBadge,
                               top: rect.top + rect.height / 2,
                               left: rect.right + 12,
                             });
@@ -987,15 +1015,28 @@ export const AdminShell: React.FC<AdminShellProps> = ({
                               <span className="truncate text-left">{item.shortLabel}</span>
                             )}
                           </span>
-                          {!collapsed && badgeText !== undefined && (
-                            <span
-                              className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold tabular-nums shrink-0 ${
-                                isActive
-                                  ? 'bg-white/20 text-white'
-                                  : 'bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300'
-                              }`}
-                            >
-                              {badgeText}
+                          {!collapsed && (item.customBadge || badgeText !== undefined) && (
+                            <span className="inline-flex items-center gap-1 shrink-0">
+                              {item.customBadge && (
+                                <span
+                                  className={`text-[10px] font-bold tracking-tight whitespace-nowrap ${
+                                    isActive ? 'text-white/90' : 'text-emerald-600 dark:text-emerald-400'
+                                  }`}
+                                >
+                                  · {item.customBadge}
+                                </span>
+                              )}
+                              {badgeText !== undefined && (
+                                <span
+                                  className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold tabular-nums shrink-0 ${
+                                    isActive
+                                      ? 'bg-white/20 text-white'
+                                      : 'bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300'
+                                  }`}
+                                >
+                                  {badgeText}
+                                </span>
+                              )}
                             </span>
                           )}
                         </button>

@@ -73,6 +73,8 @@ import {
   Image as ImageIcon,
   Upload,
   Crop,
+  Tag,
+  RotateCcw,
 } from 'lucide-react';
 import { GitHubService } from '../../services/githubService';
 import * as XLSX from 'xlsx';
@@ -114,6 +116,8 @@ import {
   AuthProviderStatus,
   AuthProvidersStatusMap,
   SidebarColorsConfig,
+  NavLabelConfig,
+  NavLabelOverride,
   BusinessTripConfig,
   EpidemicCase,
   RoleType,
@@ -164,6 +168,9 @@ import {
   resolveUserMigrationClaim,
   subscribeEpidemicCases,
   deleteEpidemicCase,
+  PORTAL_NAV_GROUP_DEFINITIONS,
+  PORTAL_EXTRA_CUSTOMIZABLE_TABS,
+  sanitizeNavLabelConfig,
 } from '../../services/firebaseService';
 import {
   getOrCreateDeviceId,
@@ -560,6 +567,12 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
   const [adminSidebarColored, setAdminSidebarColored] = useState<boolean>(
     Boolean(settings.sidebarColors?.adminEnabled)
   );
+  const [navLabelConfig, setNavLabelConfig] = useState<NavLabelConfig>(
+    () => settings.navLabelConfig || {}
+  );
+  const [navLabelScopeTab, setNavLabelScopeTab] = useState<'public' | 'admin'>('public');
+  const [navLabelFilter, setNavLabelFilter] = useState<string>('');
+  const [savingNavLabels, setSavingNavLabels] = useState<boolean>(false);
   const [authProvidersMap, setAuthProvidersMap] = useState<AuthProvidersStatusMap>(() =>
     resolveAuthProvidersMap(settings)
   );
@@ -773,6 +786,7 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
     setTabMaintenance(settings.tabMaintenance || {});
     setPublicSidebarColored(Boolean(settings.sidebarColors?.publicEnabled));
     setAdminSidebarColored(Boolean(settings.sidebarColors?.adminEnabled));
+    setNavLabelConfig(settings.navLabelConfig || {});
     setAuthProvidersMap(resolveAuthProvidersMap(settings));
     setTripConfigEnabled(settings.businessTripConfig?.enabled !== false);
     setTripSectionTitle(settings.businessTripConfig?.sectionTitle || 'Lịch Công Tác');
@@ -1722,6 +1736,7 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
           adminEnabled: adminSidebarColored,
           updatedAt: now,
         },
+        navLabelConfig: sanitizeNavLabelConfig(navLabelConfig, now),
         authProvidersConfig: {
           providers: authProvidersMap,
           updatedAt: now,
@@ -2468,6 +2483,101 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
       setAdminSidebarColored(prevAdmin);
       showToast('error', 'Cập nhật màu sắc Sidebar thất bại', err?.message);
     }
+  };
+
+  type NavLabelBucket = 'publicGroups' | 'publicTabs' | 'adminGroups' | 'adminTabs';
+
+  const updateNavLabelEntry = (
+    bucket: NavLabelBucket,
+    itemId: string,
+    field: keyof NavLabelOverride,
+    value: string
+  ) => {
+    setNavLabelConfig(prev => {
+      const currentBucket = { ...(prev?.[bucket] || {}) };
+      const currentEntry = { ...(currentBucket[itemId] || {}) };
+      if (value) {
+        currentEntry[field] = value;
+      } else {
+        delete currentEntry[field];
+      }
+      if (!currentEntry.label && !currentEntry.badge) {
+        delete currentBucket[itemId];
+      } else {
+        currentBucket[itemId] = currentEntry;
+      }
+      return {
+        ...prev,
+        [bucket]: currentBucket,
+      };
+    });
+  };
+
+  const clearNavLabelEntry = (bucket: NavLabelBucket, itemId: string) => {
+    setNavLabelConfig(prev => {
+      const currentBucket = { ...(prev?.[bucket] || {}) };
+      delete currentBucket[itemId];
+      return {
+        ...prev,
+        [bucket]: currentBucket,
+      };
+    });
+  };
+
+  const handleSaveNavLabelConfig = async (overrideNextConfig?: NavLabelConfig, auditNote?: string) => {
+    setSavingNavLabels(true);
+    try {
+      const now = new Date().toISOString();
+      const cleaned = sanitizeNavLabelConfig(overrideNextConfig ?? navLabelConfig, now);
+      setNavLabelConfig(cleaned);
+      await updateSystemSettings({
+        navLabelConfig: cleaned,
+        updatedAt: now,
+      });
+      const customGroupCount =
+        Object.keys(cleaned.publicGroups || {}).length +
+        Object.keys(cleaned.adminGroups || {}).length;
+      const customTabCount =
+        Object.keys(cleaned.publicTabs || {}).length +
+        Object.keys(cleaned.adminTabs || {}).length;
+      await logAuditEvent(
+        'Cấu hình Nhãn Tab lớn & Tab nhỏ',
+        'Hệ thống',
+        auditNote ||
+          `Đang tùy chỉnh ${customGroupCount} tab lớn và ${customTabCount} tab nhỏ (Cổng thông tin & Quản trị)`,
+        {
+          uid: currentUser?.uid || 'admin',
+          name: userProfile?.displayName || 'Admin',
+        }
+      );
+      showToast('success', 'Đã lưu cấu hình nhãn cho các tab lớn & tab nhỏ');
+      onRefreshData();
+    } catch (err: any) {
+      showToast('error', 'Lưu cấu hình nhãn tab thất bại', err?.message);
+    } finally {
+      setSavingNavLabels(false);
+    }
+  };
+
+  const handleResetNavLabelScope = async (scope: 'public' | 'admin') => {
+    const nextConfig: NavLabelConfig =
+      scope === 'public'
+        ? {
+            ...navLabelConfig,
+            publicGroups: {},
+            publicTabs: {},
+          }
+        : {
+            ...navLabelConfig,
+            adminGroups: {},
+            adminTabs: {},
+          };
+    await handleSaveNavLabelConfig(
+      nextConfig,
+      scope === 'public'
+        ? 'Khôi phục mặc định toàn bộ nhãn tab Cổng Thông Tin'
+        : 'Khôi phục mặc định toàn bộ nhãn tab Trang Quản Trị'
+    );
   };
 
   const handleSetAuthProviderStatusImmediate = async (
@@ -10167,6 +10277,388 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
                 })}
               </div>
             </div>
+
+            {/* Custom Display Labels & Badges for Every Major Group (Tab lớn) and Sub-tab (Tab nhỏ) */}
+            {(() => {
+              const allPortalTabMeta = [
+                ...CONTROLLABLE_SIDEBAR_TABS.map(t => ({
+                  id: t.id,
+                  defaultLabel: t.label,
+                  hash: t.hash,
+                })),
+                ...PORTAL_EXTRA_CUSTOMIZABLE_TABS.map(t => ({
+                  id: t.id,
+                  defaultLabel: t.label,
+                  hash: t.hash,
+                })),
+              ];
+              const portalTabMap = new Map(allPortalTabMeta.map(t => [t.id, t]));
+              const adminDefaultGroups = buildAdminNavGroups();
+
+              const publicCustomizedCount =
+                Object.keys(navLabelConfig.publicGroups || {}).length +
+                Object.keys(navLabelConfig.publicTabs || {}).length;
+              const adminCustomizedCount =
+                Object.keys(navLabelConfig.adminGroups || {}).length +
+                Object.keys(navLabelConfig.adminTabs || {}).length;
+
+              const normalizedFilter = navLabelFilter.trim().toLowerCase();
+              const matchesLabelQuery = (text: string) =>
+                !normalizedFilter || text.toLowerCase().includes(normalizedFilter);
+
+              return (
+                <div className="p-4 sm:p-5 rounded-2xl bg-slate-50/70 dark:bg-slate-800/30 border border-slate-200 dark:border-slate-800 space-y-4">
+                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-slate-200/70 dark:border-slate-800 pb-4">
+                    <div>
+                      <h4 className="text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+                        <Tag className="w-4 h-4 text-emerald-600 shrink-0" />
+                        <span>Cấu hình Nhãn &amp; Tên hiển thị cho từng Tab lớn &amp; Tab nhỏ</span>
+                      </h4>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                        Tùy biến tên gọi (Label) và nhãn phụ (Badge) cho từng nhóm danh mục lớn và từng tab con ở cả Cổng Thông Tin lẫn Trang Quản Trị. Để trống để dùng giá trị mặc định.
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        disabled={savingNavLabels}
+                        onClick={() => void handleResetNavLabelScope(navLabelScopeTab)}
+                        className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>Khôi phục mặc định ({navLabelScopeTab === 'public' ? 'Cổng thông tin' : 'Quản trị'})</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={savingNavLabels}
+                        onClick={() => void handleSaveNavLabelConfig()}
+                        className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm transition cursor-pointer disabled:opacity-50"
+                      >
+                        {savingNavLabels ? (
+                          <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Save className="w-3.5 h-3.5" />
+                        )}
+                        <span>Lưu cấu hình nhãn tab</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                    <div className="inline-flex p-1 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 self-start">
+                      <button
+                        type="button"
+                        onClick={() => setNavLabelScopeTab('public')}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                          navLabelScopeTab === 'public'
+                            ? 'bg-emerald-600 text-white shadow-xs'
+                            : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        Cổng Thông Tin ({PORTAL_NAV_GROUP_DEFINITIONS.length} tab lớn · {publicCustomizedCount} tùy chỉnh)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setNavLabelScopeTab('admin')}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                          navLabelScopeTab === 'admin'
+                            ? 'bg-emerald-600 text-white shadow-xs'
+                            : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        Trang Quản Trị ({adminDefaultGroups.length} tab lớn · {adminCustomizedCount} tùy chỉnh)
+                      </button>
+                    </div>
+
+                    <div className="relative w-full sm:w-64">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={navLabelFilter}
+                        onChange={e => setNavLabelFilter(e.target.value)}
+                        placeholder="Lọc theo tên tab lớn hoặc tab nhỏ..."
+                        className="w-full pl-8 pr-7 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                      />
+                      {navLabelFilter && (
+                        <button
+                          type="button"
+                          onClick={() => setNavLabelFilter('')}
+                          aria-label="Xóa lọc nhãn"
+                          className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {navLabelScopeTab === 'public' ? (
+                    <div className="space-y-4">
+                      {PORTAL_NAV_GROUP_DEFINITIONS.map(group => {
+                        const groupOverride = navLabelConfig.publicGroups?.[group.id] || {};
+                        const tabItems = group.tabIds
+                          .map(id => portalTabMap.get(id))
+                          .filter((t): t is { id: string; defaultLabel: string; hash: string } => Boolean(t));
+                        const groupMatches = matchesLabelQuery(`${group.defaultTitle} ${group.id}`);
+                        const visibleTabs = groupMatches
+                          ? tabItems
+                          : tabItems.filter(t => matchesLabelQuery(`${t.defaultLabel} ${t.id} ${t.hash}`));
+
+                        if (!groupMatches && visibleTabs.length === 0) return null;
+
+                        return (
+                          <div
+                            key={group.id}
+                            className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/90 overflow-hidden"
+                          >
+                            {/* Major Group Header Row */}
+                            <div className="p-3.5 sm:p-4 bg-emerald-50/60 dark:bg-emerald-950/25 border-b border-slate-200 dark:border-slate-800 grid grid-cols-1 lg:grid-cols-12 gap-3 items-center">
+                              <div className="lg:col-span-4 space-y-0.5">
+                                <div className="flex items-center gap-2">
+                                  <span className="px-2 py-0.5 rounded-md bg-emerald-600 text-white text-[10px] font-extrabold uppercase tracking-wider">
+                                    Tab lớn
+                                  </span>
+                                  <span className="font-extrabold text-xs text-slate-900 dark:text-white">
+                                    {group.defaultTitle}
+                                  </span>
+                                </div>
+                                <div className="text-[10px] font-mono text-slate-500">
+                                  ID nhóm: {group.id} · {tabItems.length} tab nhỏ
+                                </div>
+                              </div>
+
+                              <div className="lg:col-span-5">
+                                <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 mb-1">
+                                  Tên hiển thị Tab lớn
+                                </label>
+                                <input
+                                  type="text"
+                                  value={groupOverride.label || ''}
+                                  onChange={e => updateNavLabelEntry('publicGroups', group.id, 'label', e.target.value)}
+                                  placeholder={`Mặc định: ${group.defaultTitle}`}
+                                  maxLength={80}
+                                  className="w-full px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                                />
+                              </div>
+
+                              <div className="lg:col-span-3 flex items-end gap-2">
+                                <div className="flex-1">
+                                  <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 mb-1">
+                                    Nhãn phụ (Badge)
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={groupOverride.badge || ''}
+                                    onChange={e => updateNavLabelEntry('publicGroups', group.id, 'badge', e.target.value)}
+                                    placeholder="Vd: Mới, Nổi bật..."
+                                    maxLength={24}
+                                    className="w-full px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                                  />
+                                </div>
+                                {(groupOverride.label || groupOverride.badge) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => clearNavLabelEntry('publicGroups', group.id)}
+                                    title="Xóa tùy chỉnh nhóm này"
+                                    className="p-2 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-400 hover:text-rose-600 cursor-pointer shrink-0"
+                                  >
+                                    <X className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+
+                            {/* Sub-tabs Rows */}
+                            <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                              {visibleTabs.map(tab => {
+                                const tabOverride = navLabelConfig.publicTabs?.[tab.id] || {};
+                                return (
+                                  <div
+                                    key={tab.id}
+                                    className="p-3 sm:px-4 grid grid-cols-1 lg:grid-cols-12 gap-2.5 items-center hover:bg-slate-50/70 dark:hover:bg-slate-800/30"
+                                  >
+                                    <div className="lg:col-span-4 space-y-0.5 pl-2 border-l-2 border-emerald-400/70">
+                                      <div className="font-bold text-xs text-slate-800 dark:text-slate-100">
+                                        {tab.defaultLabel}
+                                      </div>
+                                      <div className="text-[10px] font-mono text-slate-400">
+                                        {tab.id} · {tab.hash}
+                                      </div>
+                                    </div>
+
+                                    <div className="lg:col-span-5">
+                                      <input
+                                        type="text"
+                                        value={tabOverride.label || ''}
+                                        onChange={e => updateNavLabelEntry('publicTabs', tab.id, 'label', e.target.value)}
+                                        placeholder={`Tên tab nhỏ (mặc định: ${tab.defaultLabel})`}
+                                        maxLength={80}
+                                        className="w-full px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                                      />
+                                    </div>
+
+                                    <div className="lg:col-span-3 flex items-center gap-2">
+                                      <input
+                                        type="text"
+                                        value={tabOverride.badge || ''}
+                                        onChange={e => updateNavLabelEntry('publicTabs', tab.id, 'badge', e.target.value)}
+                                        placeholder="Nhãn badge (tùy chọn)"
+                                        maxLength={24}
+                                        className="w-full px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                                      />
+                                      {(tabOverride.label || tabOverride.badge) && (
+                                        <button
+                                          type="button"
+                                          onClick={() => clearNavLabelEntry('publicTabs', tab.id)}
+                                          title="Khôi phục mặc định tab này"
+                                          className="p-2 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-400 hover:text-rose-600 cursor-pointer shrink-0"
+                                        >
+                                          <X className="w-3.5 h-3.5" />
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="space-y-4">
+                      {adminDefaultGroups.map(group => {
+                        const groupOverride = navLabelConfig.adminGroups?.[group.id] || {};
+                        const groupMatches = matchesLabelQuery(`${group.title} ${group.id}`);
+                        const visibleItems = groupMatches
+                          ? group.items
+                          : group.items.filter(it => matchesLabelQuery(`${it.label} ${it.shortLabel} ${it.id}`));
+
+                        if (!groupMatches && visibleItems.length === 0) return null;
+
+                        return (
+                          <div
+                            key={group.id}
+                            className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/90 overflow-hidden"
+                          >
+                            <div className="p-3.5 sm:p-4 bg-violet-50/60 dark:bg-violet-950/25 border-b border-slate-200 dark:border-slate-800 grid grid-cols-1 lg:grid-cols-12 gap-3 items-center">
+                              <div className="lg:col-span-4 space-y-0.5">
+                                <div className="flex items-center gap-2">
+                                  <span className="px-2 py-0.5 rounded-md bg-violet-600 text-white text-[10px] font-extrabold uppercase tracking-wider">
+                                    Nhóm Admin
+                                  </span>
+                                  <span className="font-extrabold text-xs text-slate-900 dark:text-white">
+                                    {group.title}
+                                  </span>
+                                </div>
+                                <div className="text-[10px] font-mono text-slate-500">
+                                  ID nhóm: {group.id} · {group.items.length} tab nhỏ
+                                </div>
+                              </div>
+
+                              <div className="lg:col-span-5">
+                                <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 mb-1">
+                                  Tên hiển thị Nhóm lớn
+                                </label>
+                                <input
+                                  type="text"
+                                  value={groupOverride.label || ''}
+                                  onChange={e => updateNavLabelEntry('adminGroups', group.id, 'label', e.target.value)}
+                                  placeholder={`Mặc định: ${group.title}`}
+                                  maxLength={80}
+                                  className="w-full px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-violet-500"
+                                />
+                              </div>
+
+                              <div className="lg:col-span-3 flex items-end gap-2">
+                                <div className="flex-1">
+                                  <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 mb-1">
+                                    Nhãn phụ (Badge)
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={groupOverride.badge || ''}
+                                    onChange={e => updateNavLabelEntry('adminGroups', group.id, 'badge', e.target.value)}
+                                    placeholder="Vd: Quan trọng..."
+                                    maxLength={24}
+                                    className="w-full px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs focus:outline-none focus:ring-2 focus:ring-violet-500"
+                                  />
+                                </div>
+                                {(groupOverride.label || groupOverride.badge) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => clearNavLabelEntry('adminGroups', group.id)}
+                                    title="Xóa tùy chỉnh nhóm này"
+                                    className="p-2 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-400 hover:text-rose-600 cursor-pointer shrink-0"
+                                  >
+                                    <X className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                              {visibleItems.map(item => {
+                                const tabOverride = navLabelConfig.adminTabs?.[item.id] || {};
+                                return (
+                                  <div
+                                    key={item.id}
+                                    className="p-3 sm:px-4 grid grid-cols-1 lg:grid-cols-12 gap-2.5 items-center hover:bg-slate-50/70 dark:hover:bg-slate-800/30"
+                                  >
+                                    <div className="lg:col-span-4 space-y-0.5 pl-2 border-l-2 border-violet-400/70">
+                                      <div className="font-bold text-xs text-slate-800 dark:text-slate-100">
+                                        {item.label}
+                                      </div>
+                                      <div className="text-[10px] font-mono text-slate-400">
+                                        {item.id} · Sidebar: {item.shortLabel}
+                                      </div>
+                                    </div>
+
+                                    <div className="lg:col-span-5">
+                                      <input
+                                        type="text"
+                                        value={tabOverride.label || ''}
+                                        onChange={e => updateNavLabelEntry('adminTabs', item.id, 'label', e.target.value)}
+                                        placeholder={`Tên tab nhỏ (mặc định: ${item.label})`}
+                                        maxLength={80}
+                                        className="w-full px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900 text-xs focus:outline-none focus:ring-2 focus:ring-violet-500"
+                                      />
+                                    </div>
+
+                                    <div className="lg:col-span-3 flex items-center gap-2">
+                                      <input
+                                        type="text"
+                                        value={tabOverride.badge || ''}
+                                        onChange={e => updateNavLabelEntry('adminTabs', item.id, 'badge', e.target.value)}
+                                        placeholder="Nhãn badge (tùy chọn)"
+                                        maxLength={24}
+                                        className="w-full px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900 text-xs focus:outline-none focus:ring-2 focus:ring-violet-500"
+                                      />
+                                      {(tabOverride.label || tabOverride.badge) && (
+                                        <button
+                                          type="button"
+                                          onClick={() => clearNavLabelEntry('adminTabs', item.id)}
+                                          title="Khôi phục mặc định tab này"
+                                          className="p-2 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-400 hover:text-rose-600 cursor-pointer shrink-0"
+                                        >
+                                          <X className="w-3.5 h-3.5" />
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
             {/* Per-Tab Visibility & Maintenance Table */}
             <div className="space-y-3">

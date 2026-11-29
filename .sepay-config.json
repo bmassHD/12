@@ -10,7 +10,7 @@
   "orderSuffixMaxLength": 8,
   "orderSuffixType": "integer",
   "webhookUrl": "https://tyt.slhd.id.vn/hooks/sepay-payment",
-  "qrTemplate": "compact2",
+  "qrTemplate": "compact",
   "packages": [
     {
       "id": "account_verify",
@@ -22,10 +22,7 @@
       "isPopular": true,
       "isActive": true,
       "features": [
-        "Hiển thị huy hiệu Tick Xanh (Verified) cạnh tên tài khoản trên toàn hệ thống",
-        "Xác thực độ tin cậy hồ sơ công dân, doanh nghiệp và đơn vị liên kết",
-        "Kích hoạt tự động tức thì ngay sau khi SePay ghi nhận chuyển khoản thành công",
-        "Lưu trữ mã đơn hàng đối soát thanh toán SePay minh bạch"
+        "Chứng minh là người thật đã được xác minh (hiển thị huy hiệu Tick Xanh Verified trên hồ sơ và toàn hệ thống)"
       ]
     }
   ],

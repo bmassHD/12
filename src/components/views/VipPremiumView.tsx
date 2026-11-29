@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   BadgeCheck,
   Check,
   CheckCircle2,
   Copy,
+  FlaskConical,
   QrCode,
   RefreshCw,
   ShieldCheck,
@@ -21,25 +23,32 @@ import type {
   VipStatusInfo,
 } from '../../types';
 import {
+  buildClientSepayQrUrl,
   createVipPaymentOrder,
   deleteMyPaymentOrder,
   fetchMyPaymentOrders,
   fetchPublicSepayConfig,
   formatVnd,
   pollPaymentOrderStatus,
+  runAdminSepaySandboxSuccess,
 } from '../../services/sepayService';
 import { VerifiedBlueTick } from '../common/VerifiedBlueTick';
+import { VerifiedMemberPortal } from './VerifiedMemberPortal';
 
 interface VipPremiumViewProps {
   settings: SystemSettings;
   onOpenAuthModal: () => void;
+  onNavigate?: (view: string, extraQuery?: string) => void;
+  onExitToPortal?: () => void;
 }
 
 export const VipPremiumView: React.FC<VipPremiumViewProps> = ({
   settings,
   onOpenAuthModal,
+  onNavigate,
+  onExitToPortal,
 }) => {
-  const { currentUser, userProfile } = useAuth();
+  const { currentUser, userProfile, isActualAdmin } = useAuth();
   const { showToast } = useToast();
 
   const [config, setConfig] = useState<SepayPublicConfig | null>(settings.sepayConfig || null);
@@ -57,6 +66,9 @@ export const VipPremiumView: React.FC<VipPremiumViewProps> = ({
   const [creatingPkgId, setCreatingPkgId] = useState<string | null>(null);
   const [activeOrder, setActiveOrder] = useState<PaymentOrder | null>(null);
   const [checkingPayment, setCheckingPayment] = useState(false);
+  const [sandboxProcessing, setSandboxProcessing] = useState(false);
+  const [pollCountdown, setPollCountdown] = useState(3);
+  const [lastCheckedAt, setLastCheckedAt] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
   const [confirmDeleteOrder, setConfirmDeleteOrder] = useState<PaymentOrder | null>(null);
   const [deletingOrderCode, setDeletingOrderCode] = useState<string | null>(null);
@@ -87,14 +99,22 @@ export const VipPremiumView: React.FC<VipPremiumViewProps> = ({
     void loadData();
   }, [currentUser?.uid]);
 
-  // Live 3-second polling while SePay VietQR payment modal is open on an unpaid order
+  // Live 3-second polling + 1-second step countdown while SePay VietQR payment modal is open on an unpaid order
   useEffect(() => {
     if (!activeOrder || activeOrder.status === 'paid' || !currentUser) return;
+    setPollCountdown(3);
+
+    const countdownTimer = window.setInterval(() => {
+      setPollCountdown(prev => (prev <= 1 ? 3 : prev - 1));
+    }, 1000);
+
     const timer = window.setInterval(async () => {
       try {
         const res = await pollPaymentOrderStatus(activeOrder.orderCode);
         setActiveOrder(res.order);
         setVipStatus(res.vipStatus);
+        setLastCheckedAt(new Date().toLocaleTimeString('vi-VN'));
+        setPollCountdown(3);
         if (res.order.status === 'paid') {
           syncAuthVerifiedState(res.vipStatus);
           showToast(
@@ -108,12 +128,25 @@ export const VipPremiumView: React.FC<VipPremiumViewProps> = ({
         // non-blocking poll
       }
     }, 3000);
-    return () => window.clearInterval(timer);
+    return () => {
+      window.clearInterval(countdownTimer);
+      window.clearInterval(timer);
+    };
   }, [activeOrder?.orderCode, activeOrder?.status, currentUser]);
+
+  const isAlreadyVerified = Boolean(vipStatus.isVip || userProfile?.isVip);
 
   const handleSelectPackage = async (pkg: VipPackageConfig) => {
     if (!currentUser) {
       onOpenAuthModal();
+      return;
+    }
+    if (isAlreadyVerified) {
+      showToast(
+        'info',
+        'Tài khoản đã được xác minh (Verified)',
+        'Tính năng mua lại gói Verify đã được vô hiệu hóa vì tài khoản của bạn đang có hiệu lực.'
+      );
       return;
     }
     setCreatingPkgId(pkg.id);
@@ -139,6 +172,8 @@ export const VipPremiumView: React.FC<VipPremiumViewProps> = ({
       const res = await pollPaymentOrderStatus(activeOrder.orderCode);
       setActiveOrder(res.order);
       setVipStatus(res.vipStatus);
+      setLastCheckedAt(new Date().toLocaleTimeString('vi-VN'));
+      setPollCountdown(3);
       if (res.order.status === 'paid') {
         syncAuthVerifiedState(res.vipStatus);
         showToast(
@@ -158,6 +193,27 @@ export const VipPremiumView: React.FC<VipPremiumViewProps> = ({
       showToast('error', 'Không thể kiểm tra trạng thái đơn hàng', err?.message);
     } finally {
       setCheckingPayment(false);
+    }
+  };
+
+  const handleAdminSandboxSuccess = async () => {
+    if (!activeOrder || !isActualAdmin) return;
+    setSandboxProcessing(true);
+    try {
+      const res = await runAdminSepaySandboxSuccess(activeOrder.orderCode);
+      setActiveOrder(res.order);
+      setVipStatus(res.vipStatus);
+      setOrders(prev => prev.map(o => (o.orderCode === res.order.orderCode ? res.order : o)));
+      syncAuthVerifiedState(res.vipStatus);
+      showToast(
+        'success',
+        'Sandbox thành công (Admin)!',
+        `Đơn ${res.order.orderCode} đã chuyển sang Hoàn tất và kích hoạt Tick Xanh Verified.`
+      );
+    } catch (err: any) {
+      showToast('error', 'Chạy Sandbox thành công thất bại', err?.message);
+    } finally {
+      setSandboxProcessing(false);
     }
   };
 
@@ -194,6 +250,20 @@ export const VipPremiumView: React.FC<VipPremiumViewProps> = ({
   const activePackages = (config?.packages || []).filter(p => p.isActive);
   const displayName =
     userProfile?.organizationName || userProfile?.displayName || currentUser?.email || 'Tài khoản của bạn';
+
+  if (isAlreadyVerified) {
+    return (
+      <VerifiedMemberPortal
+        settings={settings}
+        onExitToPortal={onExitToPortal || (() => onNavigate?.('portal'))}
+        onNavigate={onNavigate}
+        initialConfig={config}
+        initialOrders={orders}
+        initialVipStatus={vipStatus}
+        standalone={false}
+      />
+    );
+  }
 
   return (
     <div className="max-w-6xl mx-auto space-y-6 animate-in fade-in">
@@ -281,34 +351,31 @@ export const VipPremiumView: React.FC<VipPremiumViewProps> = ({
                     <span className="text-xs text-slate-500">/ {pkg.durationDays} ngày</span>
                   </div>
 
-                  {pkg.features.length > 0 ? (
-                    <ul className="space-y-2.5 text-xs text-slate-700 dark:text-slate-300 pt-3 border-t border-slate-100 dark:border-slate-800">
-                      {pkg.features.map((feat, i) => (
-                        <li key={i} className="flex items-start gap-2">
-                          <CheckCircle2 className="w-4 h-4 text-sky-600 shrink-0 mt-0.5" />
-                          <span>{feat}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  ) : (
-                    <div className="pt-3 border-t border-slate-100 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
-                      Hỗ trợ kích hoạt huy hiệu Tick Xanh Verified qua SePay; các quyền lợi đi kèm đang được Quản trị viên cập nhật thêm.
+                  <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2 text-xs text-slate-700 dark:text-slate-300">
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-sky-700 dark:text-sky-400">
+                      Quyền lợi duy nhất (1)
                     </div>
-                  )}
+                    <div className="flex items-start gap-2">
+                      <CheckCircle2 className="w-4 h-4 text-sky-600 shrink-0 mt-0.5" />
+                      <span>
+                        <strong>Chứng minh là người thật đã được xác minh</strong> — Hiển thị huy hiệu Tick Xanh Verified chính thức trên hồ sơ và toàn hệ thống.
+                      </span>
+                    </div>
+                  </div>
                 </div>
 
                 <button
                   type="button"
-                  disabled={creatingPkgId === pkg.id || config?.enabled === false}
+                  disabled={isAlreadyVerified || creatingPkgId === pkg.id || config?.enabled === false}
                   onClick={() => void handleSelectPackage(pkg)}
-                  className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-sky-600 to-blue-700 hover:from-sky-700 hover:to-blue-800 text-white text-xs font-bold inline-flex items-center justify-center gap-2 shadow-md cursor-pointer transition disabled:opacity-60"
+                  className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-sky-600 to-blue-700 hover:from-sky-700 hover:to-blue-800 text-white text-xs font-bold inline-flex items-center justify-center gap-2 shadow-md cursor-pointer transition disabled:opacity-60 disabled:cursor-not-allowed"
                 >
                   <QrCode className="w-4 h-4" />
                   <span>
-                    {creatingPkgId === pkg.id
+                    {isAlreadyVerified
+                      ? 'Đã sở hữu Verify (Không thể mua lại)'
+                      : creatingPkgId === pkg.id
                       ? 'Đang tạo đơn SePay...'
-                      : vipStatus.isVip
-                      ? 'Gia hạn Verify qua SePay VietQR'
                       : 'Mua trạng thái Verify qua SePay'}
                   </span>
                 </button>
@@ -426,8 +493,11 @@ export const VipPremiumView: React.FC<VipPremiumViewProps> = ({
 
           <div className="p-3 rounded-xl bg-sky-50/70 dark:bg-sky-950/25 border border-sky-200/80 dark:border-sky-900 text-[11px] text-sky-800 dark:text-sky-300 flex items-center gap-2">
             <Webhook className="w-4 h-4 shrink-0" />
-            <span>
-              Cổng tiếp nhận giao dịch thời gian thực: <strong className="font-mono">https://tyt.slhd.id.vn/hooks/sepay-payment</strong>
+            <span className="break-all">
+              Cổng tiếp nhận giao dịch thời gian thực:{' '}
+              <strong className="font-mono">
+                {config?.webhookUrl || 'https://tyt.slhd.id.vn/hooks/sepay-payment'}
+              </strong>
             </span>
           </div>
         </div>
@@ -531,20 +601,31 @@ export const VipPremiumView: React.FC<VipPremiumViewProps> = ({
               </button>
             </div>
 
-            <div className="p-6 grid grid-cols-1 md:grid-cols-2 gap-6 items-center text-xs">
+            <div className="p-6 grid grid-cols-1 md:grid-cols-2 gap-6 items-start text-xs">
               <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 flex flex-col items-center gap-3">
-                {activeOrder.qrUrl ? (
+                {activeOrder.qrUrl || config?.accountNumber ? (
                   <img
-                    src={activeOrder.qrUrl}
+                    src={
+                      activeOrder.qrUrl ||
+                      buildClientSepayQrUrl({
+                        bankCode: config?.bankCode || 'MBBank',
+                        accountNumber: config?.accountNumber || '',
+                        subAccount: config?.subAccount,
+                        amountVnd: activeOrder.amountVnd,
+                        orderCode: activeOrder.orderCode,
+                        qrTemplate: config?.qrTemplate,
+                      })
+                    }
                     alt={`SePay VietQR ${activeOrder.orderCode}`}
-                    className="w-60 h-auto rounded-2xl shadow-sm bg-white p-2"
+                    referrerPolicy="no-referrer"
+                    className="w-60 max-h-[340px] object-contain rounded-2xl shadow-sm bg-white p-2"
                   />
                 ) : (
-                  <div className="w-56 h-56 rounded-2xl bg-slate-200 flex items-center justify-center text-slate-500">
+                  <div className="w-56 h-56 rounded-2xl bg-slate-200 dark:bg-slate-700 flex items-center justify-center text-slate-500 dark:text-slate-300">
                     Đang tạo mã QR...
                   </div>
                 )}
-                <p className="text-[11px] text-slate-500 text-center">
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 text-center">
                   Mở ứng dụng ngân hàng để quét mã VietQR. Trạng thái Verify sẽ tự động kích hoạt ngay khi chuyển khoản thành công.
                 </p>
               </div>
@@ -552,25 +633,27 @@ export const VipPremiumView: React.FC<VipPremiumViewProps> = ({
               <div className="space-y-4">
                 <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700 space-y-2.5">
                   <div className="flex justify-between">
-                    <span className="text-slate-500">Ngân hàng:</span>
+                    <span className="text-slate-500 dark:text-slate-400">Ngân hàng:</span>
                     <span className="font-bold text-slate-900 dark:text-white">{config?.bankName || 'MB Bank'}</span>
                   </div>
                   <div className="flex justify-between">
-                    <span className="text-slate-500">Số tài khoản:</span>
-                    <span className="font-mono font-bold text-slate-900 dark:text-white">{config?.accountNumber}</span>
+                    <span className="text-slate-500 dark:text-slate-400">Số tài khoản:</span>
+                    <span className="font-mono font-bold text-slate-900 dark:text-white tabular-nums">
+                      {config?.subAccount || config?.accountNumber}
+                    </span>
                   </div>
                   <div className="flex justify-between">
-                    <span className="text-slate-500">Chủ tài khoản:</span>
+                    <span className="text-slate-500 dark:text-slate-400">Chủ tài khoản:</span>
                     <span className="font-bold text-slate-900 dark:text-white">{config?.accountHolder}</span>
                   </div>
                   <div className="flex justify-between items-center pt-1 border-t border-slate-200 dark:border-slate-700">
-                    <span className="text-slate-500">Số tiền chính xác:</span>
-                    <span className="text-lg font-extrabold text-emerald-600 font-mono">
+                    <span className="text-slate-500 dark:text-slate-400">Số tiền chính xác:</span>
+                    <span className="text-lg font-extrabold text-emerald-600 dark:text-emerald-400 font-mono tabular-nums">
                       {formatVnd(activeOrder.amountVnd)}
                     </span>
                   </div>
                   <div className="flex justify-between items-center">
-                    <span className="text-slate-500">Nội dung CK (bắt buộc):</span>
+                    <span className="text-slate-500 dark:text-slate-400">Nội dung CK (bắt buộc):</span>
                     <button
                       type="button"
                       onClick={() => void handleCopyCode(activeOrder.orderCode)}
@@ -582,28 +665,122 @@ export const VipPremiumView: React.FC<VipPremiumViewProps> = ({
                   </div>
                 </div>
 
-                {activeOrder.status === 'paid' ? (
-                  <div className="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 flex items-center gap-3">
-                    <CheckCircle2 className="w-6 h-6 text-emerald-600 shrink-0" />
-                    <div>
-                      <div className="font-bold text-sm">Đã thanh toán thành công!</div>
-                      <div className="text-[11px]">
-                        Trạng thái Verify (Tick Xanh) đã được kích hoạt tự động cho tài khoản của bạn.
+                {/* Single Active Step SePay Transaction Progress */}
+                {(() => {
+                  const activeStage =
+                    activeOrder.status === 'paid'
+                      ? {
+                          step: 4,
+                          badge: 'Bước 4/4 · Hoàn tất',
+                          title: 'Kích hoạt Tick Xanh Verified thành công',
+                          detail: `Đã xác nhận thanh toán${
+                            activeOrder.sepayReferenceCode ? ` · Mã GD ${activeOrder.sepayReferenceCode}` : ''
+                          }. Trạng thái Verify đã được mở khóa cho tài khoản.`,
+                          tone: 'done' as const,
+                        }
+                      : activeOrder.status === 'underpaid'
+                      ? {
+                          step: 2,
+                          badge: 'Bước 2/4 · Cần bổ sung',
+                          title: 'Chuyển khoản chưa đủ số tiền',
+                          detail: `Đã nhận ${formatVnd(activeOrder.paidAmountVnd || 0)}, vui lòng chuyển đủ ${formatVnd(
+                            activeOrder.amountVnd
+                          )} · Kiểm tra lại sau ${pollCountdown}s`,
+                          tone: 'warning' as const,
+                        }
+                      : checkingPayment || Boolean(lastCheckedAt)
+                      ? {
+                          step: 3,
+                          badge: `Bước 3/4 · Đếm ngược ${pollCountdown}s`,
+                          title: checkingPayment
+                            ? 'Đang đối soát giao dịch từ SePay...'
+                            : 'Đang lắng nghe giao dịch từ SePay',
+                          detail: `Tự động kiểm tra mỗi 3 giây${lastCheckedAt ? ` · Lần cuối ${lastCheckedAt}` : ''}`,
+                          tone: 'listening' as const,
+                        }
+                      : {
+                          step: 2,
+                          badge: `Bước 2/4 · Chờ ${pollCountdown}s`,
+                          title: 'Chuyển khoản / Quét mã VietQR',
+                          detail: `Quét mã QR hoặc chuyển đúng ${formatVnd(
+                            activeOrder.amountVnd
+                          )} với nội dung ${activeOrder.orderCode}`,
+                          tone: 'active' as const,
+                        };
+
+                  return (
+                    <div
+                      className={`p-4 rounded-2xl border space-y-2.5 transition-all ${
+                        activeStage.tone === 'done'
+                          ? 'bg-emerald-50/90 dark:bg-emerald-950/35 border-emerald-200 dark:border-emerald-800'
+                          : activeStage.tone === 'warning'
+                          ? 'bg-amber-50/90 dark:bg-amber-950/35 border-amber-200 dark:border-amber-800'
+                          : 'bg-sky-50/80 dark:bg-sky-950/25 border-sky-200 dark:border-sky-800'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                          Tiến trình SePay hiện tại
+                        </span>
+                        <span
+                          className={`text-[11px] font-bold tabular-nums ${
+                            activeStage.tone === 'done'
+                              ? 'text-emerald-700 dark:text-emerald-300'
+                              : activeStage.tone === 'warning'
+                              ? 'text-amber-700 dark:text-amber-300'
+                              : 'text-sky-700 dark:text-sky-300'
+                          }`}
+                        >
+                          {activeStage.badge}
+                        </span>
+                      </div>
+
+                      <div className="flex items-start gap-3">
+                        <span
+                          className={`w-7 h-7 rounded-full text-xs font-extrabold tabular-nums flex items-center justify-center shrink-0 mt-0.5 ${
+                            activeStage.tone === 'done'
+                              ? 'bg-emerald-600 text-white'
+                              : activeStage.tone === 'warning'
+                              ? 'bg-amber-500 text-white'
+                              : 'bg-sky-600 text-white'
+                          }`}
+                        >
+                          {activeStage.tone === 'done' ? (
+                            <Check className="w-4 h-4" />
+                          ) : activeStage.tone === 'warning' ? (
+                            <AlertTriangle className="w-3.5 h-3.5" />
+                          ) : activeStage.tone === 'listening' ? (
+                            <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            activeStage.step
+                          )}
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div
+                            className={`text-xs font-extrabold leading-snug ${
+                              activeStage.tone === 'done'
+                                ? 'text-emerald-800 dark:text-emerald-200'
+                                : activeStage.tone === 'warning'
+                                ? 'text-amber-800 dark:text-amber-200'
+                                : 'text-slate-900 dark:text-white'
+                            }`}
+                          >
+                            {activeStage.title}
+                          </div>
+                          <div className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed tabular-nums mt-0.5">
+                            {activeStage.detail}
+                          </div>
+                        </div>
                       </div>
                     </div>
-                  </div>
-                ) : (
-                  <div className="space-y-3">
-                    <div className="p-3 rounded-xl bg-sky-50 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800 text-sky-800 dark:text-sky-200 flex items-center gap-2">
-                      <Webhook className="w-4 h-4 shrink-0 animate-pulse" />
-                      <span className="text-[11px]">
-                        Đang lắng nghe giao dịch từ SePay (tự động kiểm tra mỗi 3 giây)...
-                      </span>
-                    </div>
+                  );
+                })()}
 
+                {activeOrder.status !== 'paid' && (
+                  <div className="space-y-2">
                     <button
                       type="button"
-                      disabled={checkingPayment}
+                      disabled={checkingPayment || sandboxProcessing}
                       onClick={() => void handleManualVerifyCheck()}
                       className="w-full py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold inline-flex items-center justify-center gap-2 shadow-sm cursor-pointer disabled:opacity-60"
                     >
@@ -612,6 +789,20 @@ export const VipPremiumView: React.FC<VipPremiumViewProps> = ({
                         {checkingPayment ? 'Đang kiểm tra giao dịch...' : 'Tôi đã chuyển khoản · Kiểm tra ngay'}
                       </span>
                     </button>
+
+                    {isActualAdmin && (
+                      <button
+                        type="button"
+                        disabled={sandboxProcessing || checkingPayment}
+                        onClick={() => void handleAdminSandboxSuccess()}
+                        className="w-full py-2.5 px-4 rounded-xl bg-violet-600 hover:bg-violet-700 text-white font-bold inline-flex items-center justify-center gap-2 shadow-sm cursor-pointer disabled:opacity-60 transition"
+                      >
+                        <FlaskConical className={`w-4 h-4 ${sandboxProcessing ? 'animate-pulse' : ''}`} />
+                        <span>
+                          {sandboxProcessing ? 'Đang xử lý Sandbox...' : 'Sandbox thành công (Admin)'}
+                        </span>
+                      </button>
+                    )}
                   </div>
                 )}
               </div>

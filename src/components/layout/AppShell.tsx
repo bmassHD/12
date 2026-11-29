@@ -62,6 +62,7 @@ import {
   getDutySchedulesForHoliday,
   getVietnamTodayKey,
   resolveRolePermissions,
+  resolveNavLabelOverride,
 } from '../../services/firebaseService';
 import { StationLogo } from '../common/StationLogo';
 import { UserAvatar } from '../common/UserAvatar';
@@ -141,6 +142,7 @@ const PUBLIC_VIEW_KEYWORDS: Record<string, string[]> = {
   documents: ['văn bản', 'biểu mẫu', 'tài liệu', 'tải về', 'quyết định'],
   admin: ['quản trị', 'admin', 'cấu hình', 'bảng điều khiển'],
   vip_premium: ['verify', 'xác minh', 'tick xanh', 'verified', 'sepay', 'thanh toán', 'vietqr'],
+  verified_portal: ['verified', 'quyền lợi', 'đặc quyền', 'tick xanh', 'chứng thư', 'thành viên'],
   account: ['tài khoản', 'đăng nhập', 'thiết bị', 'hồ sơ', 'mật khẩu', '2fa'],
 };
 
@@ -226,6 +228,47 @@ export const AppShell: React.FC<AppShellProps> = ({
     left: number;
     isDanger?: boolean;
   } | null>(null);
+
+  const renderSidebarBadge = (
+    badge: string,
+    opts?: { isActive?: boolean; isDisabled?: boolean; darkSurface?: boolean }
+  ) => {
+    const { isActive = false, isDisabled = false, darkSurface = false } = opts || {};
+    let colorClass = 'text-amber-600 dark:text-amber-400';
+
+    if (darkSurface) {
+      if (badge === 'SOS' || badge === 'Admin') colorClass = 'text-rose-300';
+      else if (badge === 'Verified' || badge === 'Đăng nhập') colorClass = 'text-sky-300';
+      else if (badge === 'Hôm nay' || badge === 'SePay') colorClass = 'text-emerald-300';
+      else if (badge === 'Đã ẩn') colorClass = 'text-slate-300';
+      else colorClass = 'text-amber-300';
+    } else if (isActive) {
+      colorClass = 'text-white/90';
+    } else if (isDisabled || badge === 'Bảo trì' || badge === 'Nghỉ lễ' || badge === 'Đang tắt') {
+      colorClass = 'text-amber-600 dark:text-amber-400';
+    } else if (badge === 'SOS') {
+      colorClass = 'text-rose-600 dark:text-rose-400';
+    } else if (badge === 'Admin') {
+      colorClass = 'text-violet-600 dark:text-violet-400';
+    } else if (badge === 'Verified' || badge === 'Đăng nhập') {
+      colorClass = 'text-sky-600 dark:text-sky-400';
+    } else if (badge === 'Hôm nay' || badge === 'SePay') {
+      colorClass = 'text-emerald-600 dark:text-emerald-400';
+    } else if (badge === 'Đã ẩn') {
+      colorClass = 'text-slate-400 dark:text-slate-500';
+    }
+
+    return (
+      <span
+        className={`inline-flex items-center gap-1 text-[11px] font-bold tracking-tight whitespace-nowrap shrink-0 ${colorClass}`}
+      >
+        <span aria-hidden="true" className="opacity-50">
+          ·
+        </span>
+        <span>{badge}</span>
+      </span>
+    );
+  };
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [notificationModalOpen, setNotificationModalOpen] = useState(false);
   const [focusedNotifId, setFocusedNotifId] = useState<string | null>(null);
@@ -699,6 +742,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   interface NavGroup {
     id: string;
     title: string;
+    badge?: string;
     icon: React.ComponentType<{ className?: string }>;
     items: NavItem[];
   }
@@ -761,16 +805,28 @@ export const AppShell: React.FC<AppShellProps> = ({
       })
       .map(item => {
         const disabled = isTabDisabledByMaintenance(item.id);
+        const resolved = resolveNavLabelOverride(
+          settings.navLabelConfig?.publicTabs,
+          item.id,
+          item.label,
+          item.badge
+        );
+        const customItem: NavItem = {
+          ...item,
+          label: resolved.label,
+          badge: resolved.badge,
+          disabled,
+        };
         if (isAdmin && hiddenTabSet.has(item.id)) {
-          return { ...item, badge: 'Đã ẩn', disabled };
+          return { ...customItem, badge: 'Đã ẩn' };
         }
         if (tabMaintMap[item.id]) {
-          return { ...item, badge: 'Bảo trì', disabled };
+          return { ...customItem, badge: 'Bảo trì' };
         }
         if (!currentUser && guestRequireLoginSet.has(item.id)) {
-          return { ...item, badge: 'Đăng nhập', disabled };
+          return { ...customItem, badge: 'Đăng nhập' };
         }
-        return disabled ? { ...item, disabled } : item;
+        return customItem;
       });
 
   const overviewItems = decorateOrFilter([
@@ -821,34 +877,68 @@ export const AppShell: React.FC<AppShellProps> = ({
     { id: 'documents', label: 'Văn bản', icon: FileText },
   ]);
 
-  const systemItems: NavItem[] = [];
+  const rawSystemItems: NavItem[] = [];
   if (isAdmin) {
-    systemItems.push({
+    rawSystemItems.push({
       id: 'admin',
       label: 'Bảng Quản trị Trạm',
       icon: Settings,
       badge: 'Admin',
     });
   }
-  systemItems.push({
-    id: 'vip_premium',
-    label: 'Xác minh Tài khoản',
+  rawSystemItems.push({
+    id: userProfile?.isVip ? 'verified_portal' : 'vip_premium',
+    label: userProfile?.isVip ? 'Site Riêng Verified' : 'Xác minh Tài khoản',
     icon: BadgeCheck,
     badge: userProfile?.isVip ? 'Verified' : 'SePay',
   });
-  systemItems.push({
+  rawSystemItems.push({
     id: 'account',
     label: currentUser ? 'Tài khoản' : 'Đăng nhập',
     icon: User,
   });
 
+  const systemItems: NavItem[] = rawSystemItems.map(item => {
+    const resolved = resolveNavLabelOverride(
+      settings.navLabelConfig?.publicTabs,
+      item.id,
+      item.label,
+      item.badge
+    );
+    return {
+      ...item,
+      label: resolved.label,
+      badge: resolved.badge,
+    };
+  });
+
+  const applyPortalGroupMeta = (
+    id: string,
+    defaultTitle: string,
+    icon: React.ComponentType<{ className?: string }>,
+    items: NavItem[]
+  ): NavGroup => {
+    const resolved = resolveNavLabelOverride(
+      settings.navLabelConfig?.publicGroups,
+      id,
+      defaultTitle
+    );
+    return {
+      id,
+      title: resolved.label,
+      badge: resolved.badge,
+      icon,
+      items,
+    };
+  };
+
   const navGroups: NavGroup[] = [
-    { id: 'overview', title: 'Tổng quan', icon: Building2, items: overviewItems },
-    { id: 'schedules', title: 'Lịch', icon: CalendarClock, items: scheduleItems },
-    { id: 'maps', title: 'Cấp cứu & Bản đồ', icon: Siren, items: mapItems },
-    { id: 'citizen', title: 'Tiện ích', icon: Smartphone, items: citizenItems },
-    { id: 'media', title: 'Tin tức', icon: Newspaper, items: mediaItems },
-    { id: 'system', title: 'Tài khoản', icon: Settings, items: systemItems },
+    applyPortalGroupMeta('overview', 'Tổng quan', Building2, overviewItems),
+    applyPortalGroupMeta('schedules', 'Lịch', CalendarClock, scheduleItems),
+    applyPortalGroupMeta('maps', 'Cấp cứu & Bản đồ', Siren, mapItems),
+    applyPortalGroupMeta('citizen', 'Tiện ích', Smartphone, citizenItems),
+    applyPortalGroupMeta('media', 'Tin tức', Newspaper, mediaItems),
+    applyPortalGroupMeta('system', 'Tài khoản', Settings, systemItems),
   ].filter(group => group.items.length > 0);
 
   // Public site search shortcut & outside click
@@ -1213,17 +1303,8 @@ export const AppShell: React.FC<AppShellProps> = ({
                       <span className="truncate">{group.title}</span>
                     </span>
                     <span className="flex items-center gap-1.5 shrink-0">
-                      {highlightBadge && (
-                        <span
-                          className={`text-[9px] px-1.5 py-0.5 rounded font-mono font-bold ${
-                            highlightBadge === 'SOS'
-                              ? 'bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300'
-                              : 'bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300'
-                          }`}
-                        >
-                          {highlightBadge}
-                        </span>
-                      )}
+                      {(group.badge || highlightBadge) &&
+                        renderSidebarBadge((group.badge || highlightBadge)!)}
                       <ChevronDown
                         className={`w-3.5 h-3.5 transition-transform duration-200 ${
                           isOpen ? 'rotate-0' : '-rotate-90'
@@ -1317,23 +1398,9 @@ export const AppShell: React.FC<AppShellProps> = ({
                           {!sidebarCollapsed && (
                             <span className="truncate flex-1">{item.label}</span>
                           )}
-                          {!sidebarCollapsed && item.badge && (
-                            <span
-                              className={`text-[10px] px-1.5 py-0.5 rounded-md font-mono font-bold whitespace-nowrap ${
-                                isDisabled
-                                  ? 'bg-amber-100/90 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300'
-                                  : isActive
-                                  ? 'bg-white/20 text-white'
-                                  : item.badge === 'Admin' || item.badge === 'SOS'
-                                  ? 'bg-rose-100 dark:bg-rose-950 text-rose-800 dark:text-rose-300'
-                                  : item.badge === 'Đã ẩn'
-                                  ? 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-                                  : 'bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300'
-                              }`}
-                            >
-                              {item.badge}
-                            </span>
-                          )}
+                          {!sidebarCollapsed &&
+                            item.badge &&
+                            renderSidebarBadge(item.badge, { isActive, isDisabled })}
                         </button>
                       );
                     })}
@@ -1491,11 +1558,14 @@ export const AppShell: React.FC<AppShellProps> = ({
                         <GroupIcon className={`w-3.5 h-3.5 shrink-0 ${palette ? palette.groupIcon : ''}`} />
                         <span className="truncate">{group.title}</span>
                       </span>
-                      <ChevronDown
-                        className={`w-4 h-4 shrink-0 transition-transform duration-200 ${
-                          isOpen ? 'rotate-0' : '-rotate-90'
-                        }`}
-                      />
+                      <span className="flex items-center gap-1.5 shrink-0">
+                        {group.badge && renderSidebarBadge(group.badge)}
+                        <ChevronDown
+                          className={`w-4 h-4 shrink-0 transition-transform duration-200 ${
+                            isOpen ? 'rotate-0' : '-rotate-90'
+                          }`}
+                        />
+                      </span>
                     </button>
 
                     {isOpen && (
@@ -1548,21 +1618,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                                 }`}
                               />
                               <span className="flex-1 truncate">{item.label}</span>
-                              {item.badge && (
-                                <span
-                                  className={`text-[10px] px-1.5 py-0.5 rounded-md font-mono font-bold whitespace-nowrap ${
-                                    isDisabled
-                                      ? 'bg-amber-100/90 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300'
-                                      : isActive
-                                      ? 'bg-white/20 text-white'
-                                      : item.badge === 'Admin' || item.badge === 'SOS'
-                                      ? 'bg-rose-100 dark:bg-rose-950 text-rose-800 dark:text-rose-300'
-                                      : 'bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300'
-                                  }`}
-                                >
-                                  {item.badge}
-                                </span>
-                              )}
+                              {item.badge && renderSidebarBadge(item.badge, { isActive, isDisabled })}
                             </button>
                           );
                         })}
@@ -2709,16 +2765,8 @@ export const AppShell: React.FC<AppShellProps> = ({
             />
             <span className="relative z-10">{hoveredNav.label}</span>
             {hoveredNav.badge && (
-              <span
-                className={`relative z-10 text-[10px] px-1.5 py-0.5 rounded-md font-mono font-bold ${
-                  hoveredNav.isDanger || hoveredNav.badge === 'Admin' || hoveredNav.badge === 'SOS'
-                    ? 'bg-rose-500/25 text-rose-200'
-                    : hoveredNav.badge === 'Đã ẩn'
-                    ? 'bg-slate-700 text-slate-300'
-                    : 'bg-amber-500/25 text-amber-200'
-                }`}
-              >
-                {hoveredNav.badge}
+              <span className="relative z-10">
+                {renderSidebarBadge(hoveredNav.badge, { darkSurface: true })}
               </span>
             )}
           </div>,
